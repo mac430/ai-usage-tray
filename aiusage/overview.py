@@ -1,0 +1,100 @@
+"""總覽視窗要顯示什麼（純邏輯，不含畫面）。"""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from datetime import datetime
+from typing import Optional
+
+from . import settings as cfg
+from . import status_store
+from .accounts import icon_key
+from .forecast import describe, forecast
+from .model import ProviderStatus, UsageWindow
+from .tray.logic import LEVEL_CRIT, level, pick_display, status_text
+
+
+@dataclass
+class Row:
+    label: str
+    used: float
+    level: str                     # ok / warn / crit（進度條顏色）
+    reset: str
+    pace: str                      # 預測的一句話
+    pace_warn: bool
+    marker: Optional[float]        # 時間標記的位置 0~1
+
+
+@dataclass
+class Section:
+    title: str
+    plan: str = ""
+    right: str = ""                # 「14:02 更新」
+    rows: list[Row] = field(default_factory=list)
+    notes: list[str] = field(default_factory=list)
+    problem: str = ""
+
+
+def fmt_left(seconds: float) -> str:
+    m = max(0, int(seconds // 60))
+    d, h, m = m // 1440, m % 1440 // 60, m % 60
+    if d:
+        return f"{d} 天 {h} 小時"
+    return f"{h} 小時 {m} 分" if h else f"{m} 分"
+
+
+def make_row(w: UsageWindow, measured_at: Optional[datetime], now: datetime) -> Row:
+    if w.resets_at and w.resets_at <= now:      # 讀到之後已經重設過，舊數字不能再拿來預測
+        return Row(w.label, w.used_percent, level(w.remaining_percent), "已到重設時間，等下次更新", "", False, None)
+    pace, warn = describe(w, forecast(w, measured_at))
+    if w.resets_at:
+        fmt = "%H:%M" if w.resets_at.date() == now.date() else "%m/%d %H:%M"
+        reset = f"{fmt_left((w.resets_at - now).total_seconds())}後重設（{w.resets_at.strftime(fmt)}）"
+    else:
+        reset = f"重設：{w.resets_raw}" if w.resets_raw else "還沒開始計時"
+    at_now = forecast(w, now)
+    return Row(w.label, w.used_percent, LEVEL_CRIT if warn else level(w.remaining_percent),
+               reset, pace, warn, at_now.elapsed if at_now else None)
+
+
+def make_section(name: str, cur: ProviderStatus, last_ok: Optional[ProviderStatus], now: datetime) -> Section:
+    sec = Section(name)
+    if cur.status == "login_required":
+        sec.problem = "尚未登入（按下面的「設定」登入）"
+        return sec
+    if cur.status != "ok":
+        sec.problem = status_text(cur)
+    shown, stale, _ = pick_display(cur, last_ok, now)
+    if shown is not None:
+        sec.plan = shown.plan.title()
+        sec.rows = [make_row(w, shown.fetched_at, now) for w in shown.windows]
+        sec.notes = list(shown.notes)
+        if shown.fetched_at:
+            sec.right = f"{shown.fetched_at:%H:%M} 更新" + ("（舊資料）" if stale else "")
+    return sec
+
+
+def _gemini_title(name: str) -> str:
+    return name if name.lower().startswith("gemini") else f"Gemini（{name}）"
+
+
+def build(s: dict, now: Optional[datetime] = None) -> list[Section]:
+    """依設定裡開啟的圖示，組出每一區。"""
+    now = now or datetime.now().astimezone()
+    names = {icon_key(a["id"]): _gemini_title(a["name"]) for a in s["gemini_accounts"]}
+    out: list[Section] = []
+    for key in cfg.icon_keys(s):
+        name = names.get(key) or cfg.PROVIDER_NAMES.get(key, key)
+        data = status_store.load(key)
+        if data is None:
+            out.append(Section(name, problem="讀取中…"))
+            continue
+        cur, last_ok = data
+        if not cur.parts:
+            out.append(make_section(name, cur, last_ok, now))
+            continue
+        old = dict(last_ok.parts) if last_ok else {}
+        for pname, p in cur.parts:               # 合併顯示的 Gemini：一個帳號一區
+            prev = old.get(pname)
+            out.append(make_section(_gemini_title(pname), p,
+                                    prev if prev and prev.status == "ok" else None, now))
+    return out

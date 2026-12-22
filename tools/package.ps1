@@ -11,7 +11,8 @@ Set-Location (Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Pat
     run_tray.py
 if ($LASTEXITCODE -ne 0) { throw "打包失敗" }
 
-# 每個圖示一個專屬 exe（同一份程式的複本，共用 _internal），Windows 才會把兩個圖示分開記
+# 每個圖示一個專屬 exe（同一份程式的複本，共用 _internal），Windows 才會把各個圖示分開記
+Copy-Item "dist\AIUsageTray\AIUsageTray.exe" "dist\AIUsageTray\AIUsageTray-Claude.exe" -Force
 Copy-Item "dist\AIUsageTray\AIUsageTray.exe" "dist\AIUsageTray\AIUsageTray-Gemini.exe" -Force
 Copy-Item "dist\AIUsageTray\AIUsageTray.exe" "dist\AIUsageTray\AIUsageTray-Codex.exe" -Force
 Copy-Item LICENSE "dist\AIUsageTray\LICENSE.txt" -Force

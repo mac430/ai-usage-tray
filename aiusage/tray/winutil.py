@@ -13,6 +13,36 @@ def is_windows() -> bool:
     return sys.platform == "win32"
 
 
+def allow_foreground() -> None:
+    """允許接下來開的程式把視窗叫到最前面（Windows 預設會擋背景程式搶焦點）。"""
+    if is_windows():
+        import ctypes
+        ctypes.windll.user32.AllowSetForegroundWindow(-1)      # ASFW_ANY
+
+
+def bring_to_front(title: str) -> None:
+    """把指定標題的視窗叫到最前面（視窗已經開著、又再點一次時用）。"""
+    if not is_windows():
+        return
+    try:
+        import ctypes
+        hwnd = ctypes.windll.user32.FindWindowW(None, title)
+        if hwnd:
+            ctypes.windll.user32.ShowWindow(hwnd, 9)           # SW_RESTORE
+            ctypes.windll.user32.SetForegroundWindow(hwnd)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def set_dpi_aware() -> None:
+    if is_windows():
+        try:
+            import ctypes
+            ctypes.windll.shcore.SetProcessDpiAwareness(1)
+        except Exception:  # noqa: BLE001
+            pass
+
+
 def is_light_taskbar() -> bool:
     """工作列是否為淺色主題（圖示要用深色字）。"""
     if not is_windows():
@@ -57,7 +87,7 @@ def self_command(args: list[str]) -> list[str]:
 
 # 每個圖示用不同檔名的 exe 執行：Windows 依「執行檔路徑」記住托盤圖示的設定
 # （顯示在工作列或收進 ^ 裡），同一個 exe 開出的兩個圖示會被綁在一起。
-ICON_EXE = {"gemini": "AIUsageTray-Gemini.exe", "codex": "AIUsageTray-Codex.exe"}
+ICON_EXE = {"claude": "AIUsageTray-Claude.exe", "gemini": "AIUsageTray-Gemini.exe", "codex": "AIUsageTray-Codex.exe"}
 
 
 def icon_exe_name(key: str) -> str:
@@ -72,7 +102,7 @@ def ensure_icon_exe(folder: str, key: str) -> Optional[str]:
     import shutil
     main = os.path.join(folder, "AIUsageTray.exe")
     exe = os.path.join(folder, icon_exe_name(key))
-    if key in ICON_EXE:                     # 打包時就附上的兩個，不自己複製
+    if key in ICON_EXE:                     # 打包時就附上的，不自己複製
         return exe if os.path.isfile(exe) else None
     try:
         ms = os.stat(main)

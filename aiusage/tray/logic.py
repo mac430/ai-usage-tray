@@ -50,7 +50,7 @@ def tooltip(name: str, st: ProviderStatus, stale: bool = False, show_used: bool 
         return _combined_tooltip(name, st, stale, show_used)
     head = f"{name} {st.plan.title()}".strip()
     if st.status != "ok" and not st.windows:
-        return f"{head}：{_status_text(st)}"[:127]
+        return f"{head}：{status_text(st)}"[:127]
     s, w = st.window("session"), st.window("weekly")
     parts = [head]
     if s:
@@ -80,7 +80,7 @@ def _combined_tooltip(name: str, st: ProviderStatus, stale: bool, show_used: boo
     return "\n".join(lines)[:127]
 
 
-def _status_text(st: ProviderStatus) -> str:
+def status_text(st: ProviderStatus) -> str:
     return {
         "login_required": "需要重新登入",
         "parse_error": "讀不懂頁面",
@@ -94,7 +94,7 @@ def menu_lines(st: ProviderStatus, now: Optional[datetime] = None, show_used: bo
     if st.parts:
         for pname, p in st.parts:
             if not p.windows:
-                lines.append(f"{pname}：{_status_text(p)}")
+                lines.append(f"{pname}：{status_text(p)}")
             for w in p.windows:
                 lines.append(f"{pname}｜{w.label}：已用 {w.used_percent:g}%（剩 {fmt_remaining(w)}），"
                              f"{fmt_reset(w, now)} 重設")
@@ -103,8 +103,9 @@ def menu_lines(st: ProviderStatus, now: Optional[datetime] = None, show_used: bo
         return lines
     for w in st.windows:
         lines.append(f"{w.label}：已用 {w.used_percent:g}%（剩 {fmt_remaining(w)}），{fmt_reset(w, now)} 重設")
+    lines += st.notes
     if st.status != "ok":
-        lines.append(_status_text(st))
+        lines.append(status_text(st))
     if st.fetched_at:
         lines.append(f"更新於 {st.fetched_at.strftime('%H:%M:%S')}")
     return lines

@@ -21,12 +21,6 @@ class T(unittest.TestCase):
             self.assertFalse(sc.is_paused("g", now=time.time() + 3600))   # 過期忽略
             sc.set_pause("g", False); self.assertFalse(sc.is_paused("g"))
 
-    def test_claude_login(self):
-        with tempfile.TemporaryDirectory() as d:
-            self.assertFalse(sc.claude_login_exists(Path(d)))
-            (Path(d) / ".claude").mkdir(); (Path(d) / ".claude" / ".credentials.json").write_text("{}")
-            self.assertTrue(sc.claude_login_exists(Path(d)))
-
 
 if __name__ == "__main__":
     unittest.main()

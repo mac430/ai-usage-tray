@@ -8,7 +8,6 @@ from __future__ import annotations
 import os
 import queue
 import shutil
-import sys
 import time
 import tkinter as tk
 from tkinter import messagebox, simpledialog, ttk
@@ -53,7 +52,7 @@ class SettingsWindow(tk.Tk):
     # ── 畫面 ───────────────────────────────────────────────
     def _build(self) -> None:
         if self.first_run:
-            ttk.Label(self, text="第一次使用：請先在「帳號」分頁登入，登入成功的平台會自動出現圖示。",
+            ttk.Label(self, text="第一次使用：請先在「帳號」分頁登入 Claude、Gemini、Codex，登入成功的平台會自動出現圖示。",
                       foreground="#0b57d0", wraplength=WRAP).pack(anchor="w", **PAD)
         nb = ttk.Notebook(self)
         nb.pack(fill="both", expand=True, padx=8, pady=8)
@@ -70,8 +69,33 @@ class SettingsWindow(tk.Tk):
         ttk.Button(bottom, text="關閉", command=self._on_close).pack(side="right")
 
     def _tab_accounts(self, f: ttk.Frame) -> None:
-        g = ttk.LabelFrame(f, text=" Gemini（每個帳號一個專用 Chrome 設定檔） ")
-        g.pack(fill="x", **PAD)
+        nb = ttk.Notebook(f)                 # 三個平台各一個小分頁，視窗才不會高過筆電螢幕
+        nb.pack(fill="both", expand=True, **PAD)
+        k, g, c = (ttk.Frame(nb) for _ in range(3))
+        for frame, name in ((k, "Claude"), (g, "Gemini"), (c, "Codex")):
+            nb.add(frame, text=f"  {name}  ")
+
+        ttk.Label(k, justify="left", wraplength=WRAP, text=(
+            "使用這台電腦上 Claude Code 的登入資料，用量是整個帳號的（包含網頁版和 App）。\n"
+            "還沒登入：安裝 Claude Code 後在 PowerShell 執行登入指令，再按「檢查 Claude」。")
+        ).pack(anchor="w", padx=10, pady=4)
+        row = ttk.Frame(k); row.pack(fill="x", padx=10, pady=4)
+        self.btn_ccheck = ttk.Button(row, text="檢查 Claude", command=self.check_claude)
+        self.btn_ccheck.pack(side="left")
+        ttk.Button(row, text="複製安裝指令",
+                   command=lambda: self._copy(sc.CLAUDE_INSTALL_CMD, self.claude_var)).pack(side="left", padx=8)
+        ttk.Button(row, text="複製登入指令",
+                   command=lambda: self._copy(sc.CLAUDE_LOGIN_CMD, self.claude_var)).pack(side="left")
+        self.var_crefresh = tk.BooleanVar(value=self.s["claude_auto_refresh"])
+        self.var_crefresh.trace_add("write", lambda *_a: self._save(claude_auto_refresh=self.var_crefresh.get()))
+        ttk.Checkbutton(k, variable=self.var_crefresh, text=(
+            "登入過期時自動更新（執行 claude update，會順便把 Claude Code 更新到新版）")).pack(anchor="w", padx=10)
+        self.claude_var = tk.StringVar(value="● 尚未檢查")
+        ttk.Label(k, textvariable=self.claude_var, wraplength=WRAP, justify="left").pack(anchor="w", padx=10, pady=(0, 8))
+        self.old_tool_var = tk.StringVar()
+        self.old_tool_label = ttk.Label(k, textvariable=self.old_tool_var, foreground="#b45309",
+                                        wraplength=WRAP, justify="left")
+
         ttk.Label(g, foreground="#b45309", wraplength=WRAP, justify="left", text=(
             "⚠ 學校、公司（Google Workspace）帳號沒有 Gemini 用量頁，無法顯示。"
             "請登入有 Gemini 方案（例如 Plus）的個人 Google 帳號。")).pack(anchor="w", padx=10, pady=(6, 2))
@@ -97,8 +121,6 @@ class SettingsWindow(tk.Tk):
         ttk.Label(g, textvariable=self.gemini_var, wraplength=WRAP, justify="left").pack(anchor="w", padx=10, pady=(0, 8))
         self._refresh_gemini_accounts()
 
-        c = ttk.LabelFrame(f, text=" Codex（ChatGPT 帳號） ")
-        c.pack(fill="x", **PAD)
         ttk.Label(c, justify="left", wraplength=WRAP, text=(
             "使用 Codex 的登入資料（CLI、VS Code 擴充或桌面版登入過即可）。\n"
             "還沒登入：安裝 Codex CLI 後在終端機執行登入指令，再按「檢查 Codex」。")).pack(anchor="w", padx=10, pady=4)
@@ -108,14 +130,6 @@ class SettingsWindow(tk.Tk):
         ttk.Button(row, text="複製登入指令", command=lambda: self._copy(sc.CODEX_LOGIN_CMD)).pack(side="left")
         self.codex_var = tk.StringVar(value="● 尚未檢查")
         ttk.Label(c, textvariable=self.codex_var, wraplength=WRAP, justify="left").pack(anchor="w", padx=10, pady=(0, 8))
-
-        k = ttk.LabelFrame(f, text=" Claude ")
-        k.pack(fill="x", **PAD)
-        ttk.Label(k, justify="left", wraplength=WRAP, text=(
-            "Claude 的圖示由 usage-monitor-for-claude 負責，這裡只檢查這台電腦有沒有 Claude Code 登入。")
-        ).pack(anchor="w", padx=10, pady=4)
-        self.claude_var = tk.StringVar(value="● 尚未檢查")
-        ttk.Label(k, textvariable=self.claude_var, wraplength=WRAP, justify="left").pack(anchor="w", padx=10, pady=(0, 8))
 
     def _tab_display(self, f: ttk.Frame) -> None:
         box = ttk.LabelFrame(f, text=" 要顯示哪些圖示 ")
@@ -143,7 +157,7 @@ class SettingsWindow(tk.Tk):
         box.pack(fill="x", **PAD)
         self.var_used = tk.BooleanVar(value=self.s["show_used"])
         self.var_used.trace_add("write", lambda *_a: self._save(show_used=self.var_used.get()))
-        ttk.Radiobutton(box, text="已使用 %（跟 Claude 圖示一樣）", value=True, variable=self.var_used).pack(anchor="w", padx=10, pady=3)
+        ttk.Radiobutton(box, text="已使用 %", value=True, variable=self.var_used).pack(anchor="w", padx=10, pady=3)
         ttk.Radiobutton(box, text="剩餘 %", value=False, variable=self.var_used).pack(anchor="w", padx=10, pady=(3, 8))
 
     def _tab_notify(self, f: ttk.Frame) -> None:
@@ -319,10 +333,10 @@ class SettingsWindow(tk.Tk):
     def _ui(self, fn) -> None:
         self._q.put(fn)
 
-    def _copy(self, text: str) -> None:
+    def _copy(self, text: str, var: "tk.StringVar | None" = None) -> None:
         self.clipboard_clear()
         self.clipboard_append(text)
-        self.codex_var.set(f"● 已複製：{text}")
+        (var or self.codex_var).set(f"● 已複製：{text}")
 
     # ── Gemini ─────────────────────────────────────────────
     def _accounts(self) -> list[dict]:
@@ -473,10 +487,34 @@ class SettingsWindow(tk.Tk):
         sc.run_in_thread(work, done)
 
     def check_claude(self) -> None:
-        if sc.claude_login_exists():
-            self.claude_var.set("✔ 已偵測到 Claude Code 登入")
-        else:
-            self.claude_var.set("✖ 找不到 Claude Code 登入：請先在這台電腦執行 claude 並登入")
+        self.claude_var.set("● 檢查中…")
+        self.btn_ccheck.state(["disabled"])
+
+        def work():
+            from .providers.claude import fetch
+            return fetch(), sc.old_claude_tool_running()
+
+        def done(res) -> None:
+            old = False
+            if isinstance(res, Exception):
+                ok, text = False, f"檢查失敗：{res}"
+            else:
+                (ok, text), old = sc.describe(res[0]), res[1]
+            if ok:
+                cfg.request("refresh")
+
+            def ui():
+                self.claude_var.set(("✔ " if ok else "✖ ") + text)
+                self.btn_ccheck.state(["!disabled"])
+                if old:
+                    self.old_tool_var.set("⚠ 舊的 Usage Monitor for Claude 還在執行。兩個程式一起查用量，容易被暫時限制，"
+                                          "請關掉它，並取消它的開機自動啟動。")
+                    self.old_tool_label.pack(anchor="w", padx=10, pady=(0, 8))
+                else:
+                    self.old_tool_label.pack_forget()
+            self._ui(ui)
+
+        sc.run_in_thread(work, done)
 
     # ── 結束 ───────────────────────────────────────────────
     def _on_close(self) -> None:
@@ -486,27 +524,10 @@ class SettingsWindow(tk.Tk):
         self.destroy()
 
 
-def _focus_existing() -> None:
-    """設定頁已經開著：把它叫到最前面。"""
-    try:
-        import ctypes
-        hwnd = ctypes.windll.user32.FindWindowW(None, WINDOW_TITLE)
-        if hwnd:
-            ctypes.windll.user32.ShowWindow(hwnd, 9)        # SW_RESTORE
-            ctypes.windll.user32.SetForegroundWindow(hwnd)
-    except Exception:  # noqa: BLE001
-        pass
-
-
 def main(first_run: bool = False) -> int:
     if not winutil.single_instance("settings"):
-        _focus_existing()
+        winutil.bring_to_front(WINDOW_TITLE)
         return 0
-    if sys.platform == "win32":
-        try:
-            import ctypes
-            ctypes.windll.shcore.SetProcessDpiAwareness(1)
-        except Exception:  # noqa: BLE001
-            pass
+    winutil.set_dpi_aware()
     SettingsWindow(first_run=first_run).mainloop()
     return 0

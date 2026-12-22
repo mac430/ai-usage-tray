@@ -13,11 +13,13 @@ from typing import Optional
 
 from .paths import BASE_DIR
 
-PROVIDER_KEYS = ("gemini", "codex")    # 「顯示」分頁的開關；Gemini 多帳號見 accounts.py
-PROVIDER_NAMES = {"gemini": "Gemini", "codex": "Codex"}
+PROVIDER_KEYS = ("claude", "gemini", "codex")    # 「顯示」分頁的開關；Gemini 多帳號見 accounts.py
+PROVIDER_NAMES = {"claude": "Claude", "gemini": "Gemini", "codex": "Codex"}
 INTERVAL_CHOICES = (5, 10, 15, 30)   # 分鐘
 
 DEFAULTS: dict = {
+    "show_claude": True,
+    "claude_auto_refresh": True,  # Claude 登入過期時，自動執行 claude update 讓 Claude Code 更新登入
     "show_gemini": True,
     "show_codex": True,
     "show_used": True,        # True＝圖示顯示已使用 %，False＝剩餘 %
@@ -50,7 +52,7 @@ def _clamp_int(v, lo: int, hi: int, default: int) -> int:
 def normalize(raw: dict) -> dict:
     """補上預設值並修正不合法的值（手動改壞檔案也不會讓程式掛掉）。"""
     s = dict(DEFAULTS)
-    for k in ("show_gemini", "show_codex", "show_used", "notify", "auto_update_check"):
+    for k in ("show_claude", "claude_auto_refresh", "show_gemini", "show_codex", "show_used", "notify", "auto_update_check"):
         if isinstance(raw.get(k), bool):
             s[k] = raw[k]
     s["alert_warn"] = _clamp_int(raw.get("alert_warn"), 1, 99, DEFAULTS["alert_warn"])
@@ -125,7 +127,7 @@ def enabled(s: dict, key: str) -> bool:
 def icon_keys(s: dict) -> list[str]:
     """設定下應該存在的所有圖示代號。"""
     from .accounts import icon_key
-    keys = [icon_key(a["id"]) for a in s["gemini_accounts"]] + ["codex"]
+    keys = ["claude"] + [icon_key(a["id"]) for a in s["gemini_accounts"]] + ["codex"]
     return [k for k in keys if enabled(s, k)]
 
 

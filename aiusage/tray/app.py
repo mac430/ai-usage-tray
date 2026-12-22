@@ -4,8 +4,8 @@
   poll 執行緒   ──fetch()──▶  更新狀態  ──▶  重畫圖示／提示／選單／通知
   watch 執行緒  每 2 秒看設定檔與請求檔，有變就套用（設定頁改了馬上生效）
 沒登入時圖示整個隱藏；在設定頁登入成功後會請所有圖示立即更新，圖示就會出現。
-右鍵選單：資訊列（不可點）、立即更新（全部）、設定…、結束（全部圖示）。
-左鍵（預設動作）：立即更新（全部）。
+右鍵選單：資訊列（不可點）、打開總覽、立即更新（全部）、設定…、結束（全部圖示）。
+左鍵（預設動作）：打開總覽視窗。
 """
 from __future__ import annotations
 
@@ -19,7 +19,7 @@ from ..model import ProviderStatus
 from ..paths import BASE_DIR
 from .. import instances, updater
 from .. import settings as cfg
-from .. import setup_checks
+from .. import setup_checks, status_store
 from . import winutil
 from .logic import AlertTracker, menu_lines, next_interval, pick_display, should_hide, tooltip
 from .render import render_icon
@@ -44,6 +44,7 @@ class TrayApp:
         self, key: str, name: str,
         fetch: Callable[[], ProviderStatus],
         open_settings: Optional[Callable[[], object]] = None,
+        open_overview: Optional[Callable[[], object]] = None,
         name_fn: Optional[Callable[[dict], str]] = None,
     ) -> None:
         self.key, self.name = key, name
@@ -51,6 +52,7 @@ class TrayApp:
         self._part_alerts: dict[str, AlertTracker] = {}
         self._fetch = fetch
         self._open_settings = open_settings
+        self._open_overview = open_overview
 
         self._lock = threading.Lock()
         self._render_lock = threading.Lock()   # poll 與 watch 兩個執行緒都會重畫
@@ -192,6 +194,8 @@ class TrayApp:
             self._current = st
             if st.status == "ok":
                 self._last_ok = st
+            last_ok = self._last_ok
+        status_store.save(self.key, st, last_ok)
         self._interval = next_interval(st.status, self.base_interval, self._interval)
         self._render()
         for title, msg in self._alert_events(st):
@@ -231,6 +235,16 @@ class TrayApp:
             except Exception:
                 log.exception("open settings failed")
 
+    def on_overview(self, icon=None, item=None) -> None:
+        if self._open_overview is None:
+            self.on_refresh_all()
+            return
+        try:
+            winutil.allow_foreground()          # 讓新開的視窗可以跳到最前面
+            self._open_overview()
+        except Exception:
+            log.exception("open overview failed")
+
     def on_quit_self(self) -> None:
         self._stop.set()
         self._wake.set()
@@ -256,7 +270,8 @@ class TrayApp:
             newer = updater.available_version()
             if newer and self._open_settings is not None:
                 yield Item(f"★ 有新版本 v{newer}（點這裡更新）", self.on_settings)
-            yield Item("立即更新", self.on_refresh_all, default=True)
+            yield Item("打開總覽", self.on_overview, default=True)
+            yield Item("立即更新", self.on_refresh_all)
             yield Item("設定…", self.on_settings, visible=self._open_settings is not None)
             yield Item("結束（關閉所有用量圖示）", self.on_quit_all)
 

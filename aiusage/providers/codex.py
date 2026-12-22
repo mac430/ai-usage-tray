@@ -72,8 +72,9 @@ def _make_window(key: str, raw: Any, now: datetime) -> Optional[UsageWindow]:
         resets_at = datetime.fromtimestamp(ts, tz=timezone.utc).astimezone()
     elif isinstance(after, (int, float)) and after >= 0:
         resets_at = datetime.fromtimestamp(now.timestamp() + after, tz=timezone.utc).astimezone()
-    label = window_label(raw.get("limit_window_seconds", raw.get("limitWindowSeconds")))
-    return UsageWindow(key, label, float(used), resets_at, "")
+    seconds = raw.get("limit_window_seconds", raw.get("limitWindowSeconds"))
+    period = int(seconds) if isinstance(seconds, (int, float)) and seconds > 0 else None
+    return UsageWindow(key, window_label(seconds), float(used), resets_at, "", period)
 
 
 def parse_usage(payload: Any, now: datetime) -> ProviderStatus:

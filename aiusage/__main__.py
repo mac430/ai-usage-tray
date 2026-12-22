@@ -6,8 +6,10 @@
   python -m aiusage settings                打開設定頁（並啟動勾選的圖示）；wizard 是舊名稱
   python -m aiusage tray all                只啟動勾選的托盤圖示（開機自動啟動用）
   python -m aiusage tray gemini             啟動 Gemini 托盤圖示（gemini-<id> 是其他帳號）
+  python -m aiusage overview                打開總覽視窗
+  python -m aiusage claude once             讀取一次 Claude 用量並印出結果
   python -m aiusage codex once              讀取一次 Codex 用量（印出整理後的結果與原始回應）
-  python -m aiusage tray codex              啟動 Codex 托盤圖示
+  python -m aiusage tray codex              啟動 Codex 托盤圖示（Claude 是 tray claude）
 """
 import json
 import sys
@@ -42,12 +44,26 @@ def main(argv: list[str]) -> int:
         from .providers.gemini import tray_functions
         from .tray.app import TrayApp
         fetch, name_fn = tray_functions(argv[1])
-        return TrayApp(argv[1], "Gemini", fetch, lambda: spawn("settings"), name_fn=name_fn).run()
-    if len(argv) == 2 and argv[0] == "tray" and argv[1] == "codex":
+        return TrayApp(argv[1], "Gemini", fetch, lambda: spawn("settings"),
+                       lambda: spawn("overview"), name_fn=name_fn).run()
+    if len(argv) == 2 and argv[0] == "tray" and argv[1] in ("claude", "codex"):
         from .launcher import spawn
-        from .providers.codex import fetch
+        from .providers import claude, codex
+        from .settings import PROVIDER_NAMES
         from .tray.app import TrayApp
-        return TrayApp("codex", "Codex", fetch, lambda: spawn("settings")).run()
+        fetch = {"claude": claude, "codex": codex}[argv[1]].fetch
+        return TrayApp(argv[1], PROVIDER_NAMES[argv[1]], fetch, lambda: spawn("settings"),
+                       lambda: spawn("overview")).run()
+    if argv == ["overview"]:
+        from .overview_ui import main as overview_main
+        return overview_main()
+    if argv == ["claude", "once"]:
+        from .providers.claude import fetch
+        st = fetch()
+        _print_human(st)
+        for n in st.notes:
+            print("  " + n)
+        return 0 if st.status == "ok" else 1
     if len(argv) == 2 and argv[0] == "codex" and argv[1] == "once":
         from .providers import codex
         st = codex.fetch()

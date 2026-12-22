@@ -2,7 +2,6 @@
   launch_all()       開機自動啟動（autostart）：只啟動勾選的圖示；第一次使用才開設定頁
   launch_settings()  直接雙擊 exe、桌面捷徑：啟動勾選的圖示，並打開設定頁
 每個圖示是獨立程序（有各自的單一實例鎖），重複執行不會多開；其中一個當掉也不影響其他。
-Claude 的圖示由原本的 usage-monitor-for-claude 負責，不在這裡啟動。
 """
 from __future__ import annotations
 

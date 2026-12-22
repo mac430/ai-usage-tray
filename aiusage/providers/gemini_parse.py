@@ -15,6 +15,8 @@ from typing import Optional
 from ..model import ProviderStatus, UsageWindow
 
 PROVIDER = "gemini"
+# 用量頁只寫重設時間；週期長度是 Google 說明的「每 5 小時更新，另有每週上限」
+PERIODS = {"session": 5 * 3600, "weekly": 7 * 86400}
 
 SESSION_LABELS = ["目前用量", "Current usage", "Current session"]
 WEEKLY_LABELS = ["每週上限", "Weekly limit", "Weekly usage"]
@@ -134,6 +136,7 @@ def _make_window(key: str, label: str, section: str, now: datetime) -> Optional[
     return UsageWindow(
         key=key, label=label, used_percent=pct,
         resets_at=parse_reset_time(raw, now) if raw else None, resets_raw=raw,
+        period_seconds=PERIODS.get(key),
     )
 
 

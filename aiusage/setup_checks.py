@@ -11,6 +11,9 @@ from .paths import BASE_DIR, GEMINI_PROFILE_DIR, pause_file
 PAUSE_MAX_AGE_SECONDS = 30 * 60
 CODEX_INSTALL_CMD = "npm install -g @openai/codex"
 CODEX_LOGIN_CMD = "codex login"
+CLAUDE_INSTALL_CMD = "irm https://claude.ai/install.ps1 | iex"
+CLAUDE_LOGIN_CMD = "claude auth login"
+OLD_CLAUDE_TOOL = "usagemonitorforclaude"
 
 
 def set_pause(key: str, on: bool) -> None:
@@ -50,8 +53,17 @@ def describe(st: ProviderStatus) -> tuple[bool, str]:
     return False, f"讀取失敗（{st.status}）" + (f"：{st.message}" if st.message else "")
 
 
-def claude_login_exists(home: Path | None = None) -> bool:
-    return ((home or Path.home()) / ".claude" / ".credentials.json").is_file()
+def old_claude_tool_running() -> bool:
+    """舊的 usage-monitor-for-claude 還在跑：兩邊一起查用量，容易被伺服器限制。"""
+    import os
+    import sys
+    if sys.platform != "win32":
+        return False
+    from .instances import _list_processes
+    try:
+        return any(os.path.basename(p).lower().startswith(OLD_CLAUDE_TOOL) for _pid, p in _list_processes())
+    except Exception:  # noqa: BLE001
+        return False
 
 
 def run_in_thread(fn: Callable[[], object], done: Callable[[object], None]) -> None:

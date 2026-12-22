@@ -25,11 +25,11 @@ def test_keys_and_profiles():
 def test_enabled_by_display_mode(tmp_path):
     p = tmp_path / "s.json"
     s = cfg.update(p, gemini_accounts=[{"id": "default", "name": "主"}, {"id": "a2", "name": "副"}])
-    assert cfg.icon_keys(s) == ["gemini", "gemini-a2", "codex"]
+    assert cfg.icon_keys(s) == ["claude", "gemini", "gemini-a2", "codex"]
     s = cfg.update(p, gemini_display="combined")
-    assert cfg.icon_keys(s) == ["gemini", "codex"]
+    assert cfg.icon_keys(s) == ["claude", "gemini", "codex"]
     s = cfg.update(p, show_gemini=False)
-    assert cfg.icon_keys(s) == ["codex"]
+    assert cfg.icon_keys(s) == ["claude", "codex"]
 
 
 def _st(session, weekly=None, status="ok"):
