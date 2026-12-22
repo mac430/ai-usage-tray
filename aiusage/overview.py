@@ -17,7 +17,7 @@ from .tray.logic import LEVEL_CRIT, level, pick_display, status_text
 class Row:
     label: str
     used: float
-    level: str                     # ok / warn / crit（進度條顏色）
+    level: str                     # ok / warn / crit（百分比文字的顏色）
     reset: str
     pace: str                      # 預測的一句話
     pace_warn: bool
@@ -27,6 +27,7 @@ class Row:
 @dataclass
 class Section:
     title: str
+    provider: str = ""             # claude / gemini / codex（決定代表色）
     plan: str = ""
     right: str = ""                # 「14:02 更新」
     rows: list[Row] = field(default_factory=list)
@@ -57,7 +58,7 @@ def make_row(w: UsageWindow, measured_at: Optional[datetime], now: datetime) -> 
 
 
 def make_section(name: str, cur: ProviderStatus, last_ok: Optional[ProviderStatus], now: datetime) -> Section:
-    sec = Section(name)
+    sec = Section(name, cur.provider)
     if cur.status == "login_required":
         if "過期" in cur.message:            # 例如「登入已過期，開一下 Codex 讓它自動更新」
             sec.problem = cur.message
@@ -89,7 +90,7 @@ def build(s: dict, now: Optional[datetime] = None) -> list[Section]:
         name = names.get(key) or cfg.PROVIDER_NAMES.get(key, key)
         data = status_store.load(key)
         if data is None:
-            out.append(Section(name, problem="讀取中…"))
+            out.append(Section(name, key.split("-")[0], problem="讀取中…"))
             continue
         cur, last_ok = data
         if not cur.parts:

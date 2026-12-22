@@ -49,6 +49,7 @@ def test_store_roundtrip_and_build(tmp_path, monkeypatch):
     status_store.save("gemini", both, both)
     secs = overview.build(cfg.normalize({}), NOW)
     assert [s.title for s in secs] == ["Claude", "Gemini", "Gemini（副帳號）", "Codex"]
+    assert [s.provider for s in secs] == ["claude", "gemini", "gemini", "codex"]     # 代表色靠這個
     c = secs[0]
     assert c.rows[0].pace_warn and "舊資料" in c.right and "網路" in c.problem and c.notes
     assert secs[2].rows == [] and "尚未登入" in secs[2].problem

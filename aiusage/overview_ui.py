@@ -16,8 +16,10 @@ from .tray import winutil
 TITLE = "AI 用量總覽"
 WIDTH = 360
 BG, FG, DIM, TRACK, LINE = "#1f1f1f", "#f2f2f2", "#a8a8a8", "#3d3d3d", "#3a3a3a"
-COLORS = {"ok": "#54c97c", "warn": "#f2be40", "crit": "#ec5454"}
-WARN_TEXT = "#ff8f8f"
+# 進度條與標題前的色塊用各家的代表色；快用完的警告只用文字顏色表示，兩者不混用
+BRAND = {"claude": "#d97757", "gemini": "#4c8df6", "codex": "#10a37f"}
+LEVEL_TEXT = {"ok": FG, "warn": "#f2be40", "crit": "#ff7070"}
+WARN_TEXT = LEVEL_TEXT["crit"]
 
 
 class OverviewWindow(tk.Tk):
@@ -85,15 +87,18 @@ class OverviewWindow(tk.Tk):
             if n:
                 c.create_line(pad, y, right, y, fill=LINE)
                 y += self.px(10)
-            head = c.create_text(pad, y, text=sec.title, font=self.f_head, fill=FG, anchor="nw")
+            brand = BRAND.get(sec.provider, DIM)
+            mark = c.create_rectangle(pad, 0, pad + self.px(4), 1, fill=brand, width=0)
+            head = c.create_text(pad + self.px(11), y, text=sec.title, font=self.f_head, fill=FG, anchor="nw")
             bottom = c.bbox(head)[3]
+            c.coords(mark, pad, y + self.px(2), pad + self.px(4), bottom - self.px(2))
             if sec.plan:
                 text(c.bbox(head)[2] + self.px(6), bottom - self.px(1), sec.plan, self.f_small, DIM, "sw")
             if sec.right:
                 text(right, bottom - self.px(1), sec.right, self.f_small, DIM, "se")
             y = bottom + self.px(6)
             for r in sec.rows:
-                y = self._draw_row(text, r, pad, right, y)
+                y = self._draw_row(text, r, brand, pad, right, y)
             for s in sec.notes:
                 y = text(pad, y, s, self.f_small, DIM, width=right - pad) + self.px(6)
             if sec.problem:
@@ -104,15 +109,15 @@ class OverviewWindow(tk.Tk):
                      width=right - pad) + self.px(4)
         self._fit(y, top)
 
-    def _draw_row(self, text, r: overview.Row, x0: int, x1: int, y: int) -> int:
+    def _draw_row(self, text, r: overview.Row, brand: str, x0: int, x1: int, y: int) -> int:
         c = self.canvas
-        text(x1, y, f"已用 {r.used:g}%", self.f_text, FG, "ne")
+        text(x1, y, f"已用 {r.used:g}%", self.f_text, LEVEL_TEXT[r.level], "ne")
         y = text(x0, y, r.label, self.f_text, FG) + self.px(3)
         h, w = self.px(8), x1 - x0
         c.create_rectangle(x0, y, x1, y + h, fill=TRACK, width=0)
         if r.used > 0:
             c.create_rectangle(x0, y, x0 + max(self.px(2), round(w * r.used / 100)), y + h,
-                               fill=COLORS[r.level], width=0)
+                               fill=brand, width=0)
         if r.marker is not None:                      # 白線＝這段週期現在過了多少時間
             mx = x0 + round(w * r.marker)
             c.create_rectangle(mx - self.px(1), y - self.px(2), mx + self.px(1), y + h + self.px(2), fill="#ffffff", width=0)
