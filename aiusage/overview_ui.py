@@ -12,12 +12,12 @@ from tkinter import font as tkfont
 from . import overview, status_store
 from . import settings as cfg
 from .tray import winutil
+from .tray.render import BRAND
 
 TITLE = "AI 用量總覽"
 WIDTH = 360
 BG, FG, DIM, TRACK, LINE = "#1f1f1f", "#f2f2f2", "#a8a8a8", "#3d3d3d", "#3a3a3a"
 # 進度條與標題前的色塊用各家的代表色；快用完的警告只用文字顏色表示，兩者不混用
-BRAND = {"claude": "#d97757", "gemini": "#4c8df6", "codex": "#10a37f"}
 LEVEL_TEXT = {"ok": FG, "warn": "#f2be40", "crit": "#ff7070"}
 WARN_TEXT = LEVEL_TEXT["crit"]
 

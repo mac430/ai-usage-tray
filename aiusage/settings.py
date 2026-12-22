@@ -16,6 +16,7 @@ from .paths import BASE_DIR
 PROVIDER_KEYS = ("claude", "gemini", "codex")    # 「顯示」分頁的開關；Gemini 多帳號見 accounts.py
 PROVIDER_NAMES = {"claude": "Claude", "gemini": "Gemini", "codex": "Codex"}
 INTERVAL_CHOICES = (5, 10, 15, 30)   # 分鐘
+ICON_STYLES = ("bars", "number", "plate", "ring", "battery", "double")   # 畫法見 tray/render.py
 
 DEFAULTS: dict = {
     "show_claude": True,
@@ -23,6 +24,7 @@ DEFAULTS: dict = {
     "show_gemini": True,
     "show_codex": True,
     "show_used": True,        # True＝圖示顯示已使用 %，False＝剩餘 %
+    "icon_style": "bars",
     "notify": True,
     "alert_warn": 20,         # 剩餘 ≤ 這個 % 時通知
     "alert_crit": 5,          # 剩餘 ≤ 這個 % 時再通知一次
@@ -63,6 +65,8 @@ def normalize(raw: dict) -> dict:
     s["gemini_accounts"] = normalize_accounts(raw.get("gemini_accounts"))
     if raw.get("gemini_display") in DISPLAY_MODES:
         s["gemini_display"] = raw["gemini_display"]
+    if raw.get("icon_style") in ICON_STYLES:
+        s["icon_style"] = raw["icon_style"]
     m = _clamp_int(raw.get("interval_minutes"), 1, 60, DEFAULTS["interval_minutes"])
     s["interval_minutes"] = m if m in INTERVAL_CHOICES else DEFAULTS["interval_minutes"]
     return s

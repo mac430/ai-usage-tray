@@ -5,6 +5,8 @@
 """
 from __future__ import annotations
 
+import base64
+import io
 import os
 import queue
 import shutil
@@ -19,6 +21,7 @@ from . import accounts as acc
 from . import updater
 from .paths import BASE_DIR
 from .tray import winutil
+from .tray.render import STYLES, render_icon
 
 WINDOW_TITLE = "AI 用量 設定"
 PAD = {"padx": 12, "pady": 6}
@@ -135,10 +138,11 @@ class SettingsWindow(tk.Tk):
         box = ttk.LabelFrame(f, text=" 要顯示哪些圖示 ")
         box.pack(fill="x", **PAD)
         self.var_show = {}
+        row = ttk.Frame(box); row.pack(anchor="w", padx=10, pady=3)
         for key in cfg.PROVIDER_KEYS:
             v = tk.BooleanVar(value=cfg.enabled(self.s, key))
             v.trace_add("write", lambda *_a, k=key: self._on_toggle_icon(k))
-            ttk.Checkbutton(box, text=f"{cfg.PROVIDER_NAMES[key]}", variable=v).pack(anchor="w", padx=10, pady=3)
+            ttk.Checkbutton(row, text=cfg.PROVIDER_NAMES[key], variable=v).pack(side="left", padx=(0, 16))
             self.var_show[key] = v
         ttk.Label(box, foreground="#666", wraplength=WRAP, justify="left", text=(
             "沒登入的平台會自動隱藏，登入後才出現。\n"
@@ -156,9 +160,47 @@ class SettingsWindow(tk.Tk):
         box = ttk.LabelFrame(f, text=" 圖示上的數字 ")
         box.pack(fill="x", **PAD)
         self.var_used = tk.BooleanVar(value=self.s["show_used"])
-        self.var_used.trace_add("write", lambda *_a: self._save(show_used=self.var_used.get()))
-        ttk.Radiobutton(box, text="已使用 %", value=True, variable=self.var_used).pack(anchor="w", padx=10, pady=3)
-        ttk.Radiobutton(box, text="剩餘 %", value=False, variable=self.var_used).pack(anchor="w", padx=10, pady=(3, 8))
+        self.var_used.trace_add("write", lambda *_a: (self._save(show_used=self.var_used.get()), self._draw_previews()))
+        row = ttk.Frame(box); row.pack(anchor="w", padx=10, pady=(3, 8))
+        for text, value in (("已使用 %", True), ("剩餘 %", False)):
+            ttk.Radiobutton(row, text=text, value=value, variable=self.var_used).pack(side="left", padx=(0, 16))
+
+        box = ttk.LabelFrame(f, text=" 圖示樣式 ")
+        box.pack(fill="x", **PAD)
+        self.var_style = tk.StringVar(value=self.s["icon_style"])
+        self.var_style.trace_add("write", lambda *_a: self._save(icon_style=self.var_style.get()))
+        grid = ttk.Frame(box); grid.pack(fill="x", padx=10, pady=3)
+        self.style_previews: dict[str, tk.Label] = {}
+        for i, (style, name) in enumerate(STYLES.items()):
+            cell = ttk.Frame(grid)
+            cell.grid(row=i // 3, column=i % 3, sticky="w", padx=(0, 14), pady=3)
+            pic = tk.Label(cell, cursor="hand2")
+            pic.pack(anchor="w")
+            pic.bind("<Button-1>", lambda _e, v=style: self.var_style.set(v))
+            self.style_previews[style] = pic
+            ttk.Radiobutton(cell, text=name, value=style, variable=self.var_style).pack(anchor="w")
+        ttk.Label(box, foreground="#666", wraplength=WRAP, justify="left", text=(
+            "預覽由左到右：Claude、Gemini、Codex、快用完時。\n"
+            "純數字、色塊、圓環、電池只顯示目前用量；每週快用完時一樣會變色。")).pack(anchor="w", padx=10, pady=(2, 8))
+        self._draw_previews()
+
+    def _draw_previews(self) -> None:
+        """每種樣式畫四個範例，左半亮底、右半暗底，看得出在不同桌布上的樣子。"""
+        from PIL import Image
+        px = max(24, round(24 * self.winfo_fpixels("1i") / 96))       # 工作列圖示的實際大小
+        samples = [("claude", 72, 95), ("gemini", 88, 60), ("codex", 76, None), ("claude", 8, 59)]
+        for style, label in self.style_previews.items():
+            strip = Image.new("RGB", ((px + 8) * 4, px + 12), "#e3dcf2")
+            strip.paste("#1f2029", ((px + 8) * 2, 0, strip.width, strip.height))
+            for i, (provider, s, w) in enumerate(samples):
+                icon = render_icon(s, w, provider=provider, style=style,
+                                   show_used=self.var_used.get()).resize((px, px), Image.LANCZOS)
+                strip.paste(icon, (i * (px + 8) + 4, 6), icon)
+            buf = io.BytesIO()
+            strip.save(buf, "PNG")
+            img = tk.PhotoImage(master=self, data=base64.b64encode(buf.getvalue()))
+            label.configure(image=img)
+            label.image = img                 # 不留參考的話圖會被回收
 
     def _tab_notify(self, f: ttk.Frame) -> None:
         box = ttk.LabelFrame(f, text=" 額度快用完時通知 ")

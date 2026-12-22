@@ -43,21 +43,6 @@ def set_dpi_aware() -> None:
             pass
 
 
-def is_light_taskbar() -> bool:
-    """工作列是否為淺色主題（圖示要用深色字）。"""
-    if not is_windows():
-        return False
-    try:
-        import winreg
-        with winreg.OpenKey(
-            winreg.HKEY_CURRENT_USER,
-            r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize",
-        ) as k:
-            return winreg.QueryValueEx(k, "SystemUsesLightTheme")[0] == 1
-    except OSError:
-        return False
-
-
 def single_instance(name: str) -> bool:
     """回傳 True 表示這是第一個執行的實例；False 表示已有同名實例在跑。"""
     if not is_windows():

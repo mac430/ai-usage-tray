@@ -61,6 +61,7 @@ class TrayApp:
         self._wake = threading.Event()
         self._stop = threading.Event()
         self._icon = None  # pystray.Icon
+        self.provider = key.split("-")[0]        # gemini-a2 → gemini（決定代表色）
         self._started = time.time()
         self._settings_mtime = cfg.mtime(cfg.settings_path())
         self._apply_settings(cfg.load())
@@ -162,18 +163,18 @@ class TrayApp:
         with self._lock:
             cur, last_ok = self._current, self._last_ok
         if cur is None:
-            img = render_icon(None, None, light_taskbar=winutil.is_light_taskbar(), symbol="…")
+            img = render_icon(None, None, provider=self.provider, symbol="…")
             title = f"{self.name}：讀取中…"
         else:
             shown, stale, symbol = pick_display(cur, last_ok, now)
             if shown is None:
-                img = render_icon(None, None, light_taskbar=winutil.is_light_taskbar(), symbol=symbol)
+                img = render_icon(None, None, provider=self.provider, symbol=symbol)
                 title = tooltip(self.name, cur)
             else:
                 s, w = shown.window("session"), shown.window("weekly")
                 img = render_icon(
                     s.remaining_percent if s else None, w.remaining_percent if w else None,
-                    light_taskbar=winutil.is_light_taskbar(), stale=stale, symbol=symbol,
+                    provider=self.provider, style=self.settings["icon_style"], stale=stale, symbol=symbol,
                     show_used=self.show_used)
                 title = tooltip(self.name, shown, stale, self.show_used)
         self._icon.icon = img
@@ -288,7 +289,7 @@ class TrayApp:
 
         self._icon = pystray.Icon(
             f"ai-usage-tray-{self.key}",
-            render_icon(None, None, light_taskbar=winutil.is_light_taskbar(), symbol="…"),
+            render_icon(None, None, provider=self.provider, symbol="…"),
             f"{self.name}：讀取中…", self._build_menu(),
         )
 
