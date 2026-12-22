@@ -64,3 +64,10 @@ def test_corrupt_status_file(tmp_path, monkeypatch):
     monkeypatch.setattr(status_store, "BASE_DIR", tmp_path)
     status_store.status_path("claude").write_text('{"current": {"x": 1}}')
     assert status_store.load("claude") is None
+
+
+def test_expired_login_shows_what_to_do():
+    st = ProviderStatus("codex", "login_required", "登入已過期，開一下 Codex 讓它自動更新", fetched_at=NOW)
+    assert overview.make_section("Codex", st, None, NOW).problem == st.message
+    st = ProviderStatus("codex", "login_required", "找不到 Codex 登入檔", fetched_at=NOW)
+    assert "設定" in overview.make_section("Codex", st, None, NOW).problem

@@ -72,6 +72,30 @@ def _get(url: str, timeout: int = 20) -> bytes:
         return r.read()
 
 
+def _download(url: str, progress: Callable[[str], None], timeout: int = 120) -> bytes:
+    """分段下載並回報進度（每多 1% 才回報一次；伺服器沒給大小就改報已下載多少）。"""
+    req = urllib.request.Request(url, headers={"User-Agent": f"ai-usage-tray/{__version__}"})
+    buf, last = bytearray(), None
+    with urllib.request.urlopen(req, timeout=timeout) as r:   # noqa: S310（網址已檢查是 GitHub）
+        try:
+            total = int(r.headers.get("Content-Length") or 0)
+        except ValueError:
+            total = 0
+        while chunk := r.read(65536):
+            buf += chunk
+            mb = len(buf) / 1e6
+            if total:
+                step, text = len(buf) * 100 // total, f"{len(buf) * 100 // total}%（{mb:.1f} / {total / 1e6:.1f} MB）"
+            else:
+                step, text = int(mb), f"{mb:.1f} MB"
+            if step != last:
+                last = step
+                progress(f"下載新版本… {text}")
+    if total and len(buf) != total:
+        raise RuntimeError("下載中斷，請再試一次")
+    return bytes(buf)
+
+
 def fetch_latest() -> Release:
     return parse_release(json.loads(_get(LATEST_API)))
 
@@ -145,7 +169,7 @@ def download_and_verify(rel: Release, dest: Path,
     if not re.fullmatch(r"[0-9a-f]{64}", expected):
         raise RuntimeError("雜湊檔格式不對")
     progress("下載新版本…")
-    data = _get(rel.zip_url, timeout=120)
+    data = _download(rel.zip_url, progress)
     if hashlib.sha256(data).hexdigest() != expected:
         raise RuntimeError("下載的檔案雜湊不符，已放棄更新")
     zpath = dest / "update.zip"

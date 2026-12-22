@@ -59,7 +59,10 @@ def make_row(w: UsageWindow, measured_at: Optional[datetime], now: datetime) -> 
 def make_section(name: str, cur: ProviderStatus, last_ok: Optional[ProviderStatus], now: datetime) -> Section:
     sec = Section(name)
     if cur.status == "login_required":
-        sec.problem = "尚未登入（按下面的「設定」登入）"
+        if "過期" in cur.message:            # 例如「登入已過期，開一下 Codex 讓它自動更新」
+            sec.problem = cur.message
+        else:
+            sec.problem = f"{cur.message or '尚未登入'}（按下面的「設定」登入）"
         return sec
     if cur.status != "ok":
         sec.problem = status_text(cur)
