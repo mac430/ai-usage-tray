@@ -20,6 +20,7 @@ BG, FG, DIM, TRACK, LINE = "#1f1f1f", "#f2f2f2", "#a8a8a8", "#3d3d3d", "#3a3a3a"
 # 進度條與標題前的色塊用各家的代表色；快用完的警告只用文字顏色表示，兩者不混用
 LEVEL_TEXT = {"ok": FG, "warn": "#f2be40", "crit": "#ff7070"}
 WARN_TEXT = LEVEL_TEXT["crit"]
+STALE_BAR, STALE_X = "#6e6e6e", "#ff4d4d"          # 舊資料：進度條變灰、標題前畫紅色 ✕
 
 
 class OverviewWindow(tk.Tk):
@@ -47,6 +48,8 @@ class OverviewWindow(tk.Tk):
         self._button(bar, "設定", self.open_settings).pack(side="left", padx=self.px(6))
         self.btn_pin = self._button(bar, "釘選", self.toggle_pin)
         self.btn_pin.pack(side="right")
+        self.lbl_scroll = tk.Label(bar, bg=BG, fg=DIM, font=self.f_small)
+        self.lbl_scroll.pack(side="left", padx=self.px(4))
         self.canvas = tk.Canvas(self, bg=BG, highlightthickness=0, width=self.px(WIDTH))
         self.canvas.pack(side="top", fill="both", expand=True)
         self.bind_all("<MouseWheel>", lambda e: self._scroll(-1 if e.delta > 0 else 1))
@@ -88,31 +91,39 @@ class OverviewWindow(tk.Tk):
                 c.create_line(pad, y, right, y, fill=LINE)
                 y += self.px(10)
             brand = BRAND.get(sec.provider, DIM)
-            mark = c.create_rectangle(pad, 0, pad + self.px(4), 1, fill=brand, width=0)
-            head = c.create_text(pad + self.px(11), y, text=sec.title, font=self.f_head, fill=FG, anchor="nw")
+            head = c.create_text(pad + self.px(18 if sec.stale else 11), y, text=sec.title, font=self.f_head,
+                                 fill=DIM if sec.stale else FG, anchor="nw")
             bottom = c.bbox(head)[3]
-            c.coords(mark, pad, y + self.px(2), pad + self.px(4), bottom - self.px(2))
+            if sec.stale:
+                a, m = self.px(11), (y + bottom) // 2                  # ✕ 的邊長與垂直中心
+                for y0, y1 in ((m - a // 2, m + a // 2), (m + a // 2, m - a // 2)):
+                    c.create_line(pad, y0, pad + a, y1, fill=STALE_X, width=self.px(3), capstyle="round")
+            else:
+                c.create_rectangle(pad, y + self.px(2), pad + self.px(4), bottom - self.px(2), fill=brand, width=0)
             if sec.plan:
                 text(c.bbox(head)[2] + self.px(6), bottom - self.px(1), sec.plan, self.f_small, DIM, "sw")
             if sec.right:
                 text(right, bottom - self.px(1), sec.right, self.f_small, DIM, "se")
             y = bottom + self.px(6)
             for r in sec.rows:
-                y = self._draw_row(text, r, brand, pad, right, y)
+                y = self._draw_row(text, r, STALE_BAR if sec.stale else brand, pad, right, y, sec.stale)
             for s in sec.notes:
                 y = text(pad, y, s, self.f_small, DIM, width=right - pad) + self.px(6)
             if sec.problem:
                 y = text(pad, y, sec.problem, self.f_small, DIM, width=right - pad) + self.px(6)
             y += self.px(4)
+        if any(sec.stale and sec.rows for sec in sections):
+            y = text(pad, y, "✕＝這次沒讀到，灰色的是上次的數字", self.f_small, DIM, width=right - pad) + self.px(4)
         if any(r.marker is not None for sec in sections for r in sec.rows):
             y = text(pad, y, "白線＝這段時間已經過了多少；進度條超過白線，代表用得比時間快", self.f_small, DIM,
                      width=right - pad) + self.px(4)
         self._fit(y, top)
 
-    def _draw_row(self, text, r: overview.Row, brand: str, x0: int, x1: int, y: int) -> int:
+    def _draw_row(self, text, r: overview.Row, brand: str, x0: int, x1: int, y: int,
+                  stale: bool) -> int:
         c = self.canvas
-        text(x1, y, f"已用 {r.used:g}%", self.f_text, LEVEL_TEXT[r.level], "ne")
-        y = text(x0, y, r.label, self.f_text, FG) + self.px(3)
+        text(x1, y, f"已用 {r.used:g}%", self.f_text, DIM if stale else LEVEL_TEXT[r.level], "ne")
+        y = text(x0, y, r.label, self.f_text, DIM if stale else FG) + self.px(3)
         h, w = self.px(8), x1 - x0
         c.create_rectangle(x0, y, x1, y + h, fill=TRACK, width=0)
         if r.used > 0:
@@ -137,6 +148,7 @@ class OverviewWindow(tk.Tk):
         self.canvas.configure(height=view, scrollregion=(0, 0, self.px(WIDTH), height))
         self.canvas.yview_moveto(top / height if height > view else 0)
         self._scrollable = height > view
+        self.lbl_scroll.configure(text="↕ 可用滾輪捲動" if self._scrollable else "")
         if self._mine and [self.winfo_x(), self.winfo_y()] != self._mine:
             return                                    # 使用者自己移動過
         self.update_idletasks()

@@ -72,7 +72,8 @@ def self_command(args: list[str]) -> list[str]:
 
 # 每個圖示用不同檔名的 exe 執行：Windows 依「執行檔路徑」記住托盤圖示的設定
 # （顯示在工作列或收進 ^ 裡），同一個 exe 開出的兩個圖示會被綁在一起。
-ICON_EXE = {"claude": "AIUsageTray-Claude.exe", "gemini": "AIUsageTray-Gemini.exe", "codex": "AIUsageTray-Codex.exe"}
+ICON_EXE = {"claude": "AIUsageTray-Claude.exe", "gemini": "AIUsageTray-Gemini.exe", "codex": "AIUsageTray-Codex.exe",
+            "antigravity": "AIUsageTray-Antigravity.exe"}
 
 
 def icon_exe_name(key: str) -> str:

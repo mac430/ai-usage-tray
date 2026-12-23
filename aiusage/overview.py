@@ -10,7 +10,7 @@ from . import status_store
 from .accounts import icon_key
 from .forecast import describe, forecast
 from .model import ProviderStatus, UsageWindow
-from .tray.logic import LEVEL_CRIT, level, pick_display, status_text
+from .tray.logic import LEVEL_CRIT, level, status_text
 
 
 @dataclass
@@ -27,12 +27,13 @@ class Row:
 @dataclass
 class Section:
     title: str
-    provider: str = ""             # claude / gemini / codex（決定代表色）
+    provider: str = ""             # claude / gemini / codex / antigravity（決定代表色）
     plan: str = ""
     right: str = ""                # 「14:02 更新」
     rows: list[Row] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
     problem: str = ""
+    stale: bool = False            # 這次沒讀到：標題前畫紅色 ✕，數字是舊的（變灰）
 
 
 def fmt_left(seconds: float) -> str:
@@ -65,15 +66,28 @@ def make_section(name: str, cur: ProviderStatus, last_ok: Optional[ProviderStatu
         else:
             sec.problem = f"{cur.message or '尚未登入'}（按下面的「設定」登入）"
         return sec
-    if cur.status != "ok":
+    sec.stale = cur.status != "ok"
+    shown = last_ok if sec.stale else cur
+    if shown is None:
+        sec.right = "讀取失敗"
         sec.problem = status_text(cur)
-    shown, stale, _ = pick_display(cur, last_ok, now)
-    if shown is not None:
-        sec.plan = shown.plan.title()
-        sec.rows = [make_row(w, shown.fetched_at, now) for w in shown.windows]
-        sec.notes = list(shown.notes)
-        if shown.fetched_at:
-            sec.right = f"{shown.fetched_at:%H:%M} 更新" + ("（舊資料）" if stale else "")
+        return sec
+    if cur.status == "verify_required" or "過期" in cur.message:     # 只留使用者要動手處理的說明
+        sec.problem = cur.message
+    sec.plan = shown.plan.title()
+    groups = shown.parts or [("", shown)]                           # Antigravity：每組模型各有兩個上限
+    for gname, p in groups:
+        for w in p.windows:
+            r = make_row(w, shown.fetched_at, now)
+            r.label = f"{gname} {r.label}".strip()
+            if sec.stale:                                           # 舊數字不能拿來預測
+                r.pace, r.pace_warn, r.marker = "", False, None
+            sec.rows.append(r)
+    sec.notes = list(shown.notes)
+    t = shown.fetched_at
+    if t:
+        at = f"{t:%H:%M}" if t.date() == now.date() else f"{t:%m/%d %H:%M}"
+        sec.right = f"讀取失敗，{at} 的資料" if sec.stale else f"{at} 更新"
     return sec
 
 
@@ -93,7 +107,9 @@ def build(s: dict, now: Optional[datetime] = None) -> list[Section]:
             out.append(Section(name, key.split("-")[0], problem="讀取中…"))
             continue
         cur, last_ok = data
-        if not cur.parts:
+        if cur.status == "not_running" and last_ok is None:
+            continue                             # 沒裝或從沒讀到過 Antigravity：不佔位置
+        if key == "antigravity" or not cur.parts:
             out.append(make_section(name, cur, last_ok, now))
             continue
         old = dict(last_ok.parts) if last_ok else {}

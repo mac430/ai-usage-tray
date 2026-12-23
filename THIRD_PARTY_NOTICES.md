@@ -16,4 +16,5 @@ pystray 以 LGPL-3.0 授權，打包版中以獨立模組形式包含，使用�
 
 - [jens-duttke/usage-monitor-for-claude](https://github.com/jens-duttke/usage-monitor-for-claude)（MIT）：托盤圖示的「數字＋兩條用量條」版面概念、Claude 用量介面的欄位格式、用 `claude update` 更新登入的做法、用量預測的算法概念。
 - [TobiiNT/claudetracker](https://github.com/tobiint/claudetracker)（MIT）：提供多種圖示樣式（電池、進度條、百分比、圓環）讓使用者選的概念；圖示為自行繪製。
+- [n2ns/antigravity-panel](https://github.com/n2ns/antigravity-panel)（Apache-2.0）、[Henrik-3/AntigravityQuota](https://github.com/Henrik-3/AntigravityQuota)：找到本機 Antigravity 服務的方式與額度介面的欄位格式。
 - Codex 用量介面 `chatgpt.com/backend-api/wham/usage` 的欄位格式，參考開源專案 codex-lb、codex-switch 等公開的實作與文件。

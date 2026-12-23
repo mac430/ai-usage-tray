@@ -10,6 +10,7 @@ from typing import Optional
 #   ok              取得並解析成功
 #   login_required  需要（重新）登入
 #   verify_required 網站要求確認不是機器人（要使用者自己處理，這段時間暫停讀取）
+#   not_running    要先開著對應的程式才讀得到（Antigravity）
 #   parse_error     頁面讀到了，但格式看不懂（不顯示猜的數字）
 #   error           其他錯誤（網路、瀏覽器、缺少套件等）
 

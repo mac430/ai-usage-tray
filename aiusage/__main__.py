@@ -8,8 +8,9 @@
   python -m aiusage tray gemini             啟動 Gemini 托盤圖示（gemini-<id> 是其他帳號）
   python -m aiusage overview                打開總覽視窗
   python -m aiusage claude once             讀取一次 Claude 用量並印出結果
+  python -m aiusage antigravity once        讀取一次 Antigravity 額度（要先開著 Antigravity）
   python -m aiusage codex once              讀取一次 Codex 用量（印出整理後的結果與原始回應）
-  python -m aiusage tray codex              啟動 Codex 托盤圖示（Claude 是 tray claude）
+  python -m aiusage tray codex              啟動 Codex 托盤圖示（另有 tray claude、tray antigravity）
 """
 import json
 import sys
@@ -46,19 +47,20 @@ def main(argv: list[str]) -> int:
         fetch, name_fn = tray_functions(argv[1])
         return TrayApp(argv[1], "Gemini", fetch, lambda: spawn("settings"),
                        lambda: spawn("overview"), name_fn=name_fn).run()
-    if len(argv) == 2 and argv[0] == "tray" and argv[1] in ("claude", "codex"):
+    if len(argv) == 2 and argv[0] == "tray" and argv[1] in ("claude", "codex", "antigravity"):
         from .launcher import spawn
-        from .providers import claude, codex
+        from .providers import antigravity, claude, codex
         from .settings import PROVIDER_NAMES
         from .tray.app import TrayApp
-        fetch = {"claude": claude, "codex": codex}[argv[1]].fetch
+        fetch = {"claude": claude, "codex": codex, "antigravity": antigravity}[argv[1]].fetch
         return TrayApp(argv[1], PROVIDER_NAMES[argv[1]], fetch, lambda: spawn("settings"),
                        lambda: spawn("overview")).run()
     if argv == ["overview"]:
         from .overview_ui import main as overview_main
         return overview_main()
-    if argv == ["claude", "once"]:
-        from .providers.claude import fetch
+    if argv in (["claude", "once"], ["antigravity", "once"]):
+        from .providers import antigravity, claude
+        fetch = {"claude": claude, "antigravity": antigravity}[argv[0]].fetch
         st = fetch()
         _print_human(st)
         for n in st.notes:

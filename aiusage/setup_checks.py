@@ -45,11 +45,14 @@ def gemini_profile_exists() -> bool:
 def describe(st: ProviderStatus) -> tuple[bool, str]:
     """把讀取結果轉成（是否成功, 給使用者看的一句話）。"""
     if st.status == "ok":
-        parts = [f"{w.label} 已用 {w.used_percent:g}%" for w in st.windows]
+        groups = st.parts if st.provider == "antigravity" else [("", st)]
+        parts = [f"{n} {w.label} 已用 {w.used_percent:g}%".strip() for n, p in groups for w in p.windows]
         plan = f"（{st.plan.upper()}）" if st.plan else ""
         return True, f"已連線{plan}：" + "，".join(parts)
     if st.status == "login_required":
         return False, "尚未登入" + (f"：{st.message}" if st.message else "")
+    if st.status == "not_running":
+        return False, f"{st.message}。打開並登入 Antigravity 後再按一次「檢查」"
     if st.status == "verify_required":
         return False, "Google 要求驗證：按「開啟登入視窗」，勾選「我不是機器人」，看到用量頁後關掉視窗，再按「檢查登入」"
     return False, f"讀取失敗（{st.status}）" + (f"：{st.message}" if st.message else "")

@@ -49,13 +49,14 @@ class SettingsWindow(tk.Tk):
         self.after(150, self._pump)
         self.protocol("WM_DELETE_WINDOW", self._on_close)
         self.after(300, self.check_codex)
+        self.after(300, self.check_antigravity)
         self.after(300, self.check_claude)
         self._show_gemini_status()
 
     # ── 畫面 ───────────────────────────────────────────────
     def _build(self) -> None:
         if self.first_run:
-            ttk.Label(self, text="第一次使用：請先在「帳號」分頁登入 Claude、Gemini、Codex，登入成功的平台會自動出現圖示。",
+            ttk.Label(self, text="第一次使用：請先在「帳號」分頁登入 Claude、Gemini、Codex（Antigravity 不用），登入成功的平台會自動出現圖示。",
                       foreground="#0b57d0", wraplength=WRAP).pack(anchor="w", **PAD)
         nb = ttk.Notebook(self)
         nb.pack(fill="both", expand=True, padx=8, pady=8)
@@ -72,10 +73,10 @@ class SettingsWindow(tk.Tk):
         ttk.Button(bottom, text="關閉", command=self._on_close).pack(side="right")
 
     def _tab_accounts(self, f: ttk.Frame) -> None:
-        nb = ttk.Notebook(f)                 # 三個平台各一個小分頁，視窗才不會高過筆電螢幕
+        nb = ttk.Notebook(f)                 # 每個平台一個小分頁，視窗才不會高過筆電螢幕
         nb.pack(fill="both", expand=True, **PAD)
-        k, g, c = (ttk.Frame(nb) for _ in range(3))
-        for frame, name in ((k, "Claude"), (g, "Gemini"), (c, "Codex")):
+        k, g, c, a = (ttk.Frame(nb) for _ in range(4))
+        for frame, name in ((k, "Claude"), (g, "Gemini"), (c, "Codex"), (a, "Antigravity")):
             nb.add(frame, text=f"  {name}  ")
 
         ttk.Label(k, justify="left", wraplength=WRAP, text=(
@@ -123,6 +124,15 @@ class SettingsWindow(tk.Tk):
         self.gemini_var = tk.StringVar(value="● 尚未檢查")
         ttk.Label(g, textvariable=self.gemini_var, wraplength=WRAP, justify="left").pack(anchor="w", padx=10, pady=(0, 8))
         self._refresh_gemini_accounts()
+
+        ttk.Label(a, justify="left", wraplength=WRAP, text=(
+            "不用另外登入：直接問這台電腦上正在執行的 Antigravity，不會連到別的地方。\n"
+            "Antigravity 要開著才讀得到。沒開的時候圖示會隱藏，總覽顯示上次的數字並標上紅色 ✕。")
+        ).pack(anchor="w", padx=10, pady=4)
+        row = ttk.Frame(a); row.pack(fill="x", padx=10, pady=4)
+        ttk.Button(row, text="檢查 Antigravity", command=self.check_antigravity).pack(side="left")
+        self.agy_var = tk.StringVar(value="● 尚未檢查")
+        ttk.Label(a, textvariable=self.agy_var, wraplength=WRAP, justify="left").pack(anchor="w", padx=10, pady=(0, 8))
 
         ttk.Label(c, justify="left", wraplength=WRAP, text=(
             "使用 Codex 的登入資料（CLI、VS Code 擴充或桌面版登入過即可）。\n"
@@ -514,17 +524,21 @@ class SettingsWindow(tk.Tk):
 
     # ── Codex / Claude ─────────────────────────────────────
     def check_codex(self) -> None:
-        self.codex_var.set("● 檢查中…")
+        from .providers.codex import fetch
+        self._check(self.codex_var, fetch)
 
-        def work():
-            from .providers.codex import fetch
-            return fetch()
+    def check_antigravity(self) -> None:
+        from .providers.antigravity import fetch
+        self._check(self.agy_var, fetch)
+
+    def _check(self, var: tk.StringVar, work) -> None:
+        var.set("● 檢查中…")
 
         def done(res) -> None:
             ok, text = sc.describe(res) if not isinstance(res, Exception) else (False, f"檢查失敗：{res}")
             if ok:
                 cfg.request("refresh")
-            self._ui(lambda: self.codex_var.set(("✔ " if ok else "✖ ") + text))
+            self._ui(lambda: var.set(("✔ " if ok else "✖ ") + text))
 
         sc.run_in_thread(work, done)
 

@@ -62,6 +62,9 @@ class TrayApp:
         self._stop = threading.Event()
         self._icon = None  # pystray.Icon
         self.provider = key.split("-")[0]        # gemini-a2 → gemini（決定代表色）
+        if self.provider == "antigravity":       # 沒開時讀不到，重開機後總覽仍要有上次的數字
+            saved = status_store.load(key)
+            self._last_ok = saved[1] if saved else None
         self._started = time.time()
         self._settings_mtime = cfg.mtime(cfg.settings_path())
         self._apply_settings(cfg.load())
@@ -191,8 +194,9 @@ class TrayApp:
             st = self._fetch()
         except Exception as e:  # fetch 理論上不丟例外，這裡是最後防線
             st = ProviderStatus(self.key, "error", f"{type(e).__name__}", fetched_at=datetime.now().astimezone())
-        log.info("poll status=%s message=%s", st.status, st.message)
         with self._lock:
+            if st.status != "not_running" or self._current is None or self._current.status != st.status:
+                log.info("poll status=%s message=%s", st.status, st.message)     # 沒開時每分鐘看一次，不重複記
             self._current = st
             if st.status == "ok":
                 self._last_ok = st

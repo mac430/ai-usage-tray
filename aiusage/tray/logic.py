@@ -66,7 +66,7 @@ def _short_pct(w: UsageWindow, show_used: bool) -> str:
     return f"{(w.used_percent if show_used else w.remaining_percent):g}%"
 
 
-_SHORT_STATUS = {"login_required": "未登入", "verify_required": "需要驗證"}
+_SHORT_STATUS = {"login_required": "未登入", "verify_required": "需要驗證", "not_running": "沒有開"}
 
 
 def _combined_tooltip(name: str, st: ProviderStatus, stale: bool, show_used: bool) -> str:
@@ -87,6 +87,7 @@ def status_text(st: ProviderStatus) -> str:
     return {
         "login_required": "需要重新登入",
         "verify_required": "需要驗證",
+        "not_running": "沒有開",
         "parse_error": "讀不懂頁面",
         "error": "讀取失敗",
     }.get(st.status, st.status) + (f"（{st.message}）" if st.message else "")
@@ -149,8 +150,8 @@ class AlertTracker:
 
 
 def should_hide(current: Optional[ProviderStatus]) -> bool:
-    """沒登入（或登入失效）時整個圖示隱藏，到設定頁登入後會自動出現。"""
-    return current is not None and current.status == "login_required"
+    """沒登入（或登入失效）、或對應的程式沒開時，整個圖示隱藏；可以讀了會自動出現。"""
+    return current is not None and current.status in ("login_required", "not_running")
 
 
 def pick_display(current: ProviderStatus, last_ok: Optional[ProviderStatus],
@@ -172,6 +173,7 @@ def pick_display(current: ProviderStatus, last_ok: Optional[ProviderStatus],
 MAX_BACKOFF_SECONDS = 30 * 60
 LOGIN_RECHECK_SECONDS = 30 * 60
 VERIFY_RECHECK_SECONDS = 3600 + 30
+NOT_RUNNING_RECHECK_SECONDS = 60
 
 
 def verify_names(name: str, st: ProviderStatus) -> set[str]:
@@ -186,6 +188,8 @@ def next_interval(status: str, base: int, current: int) -> int:
         return base
     if status == "login_required":
         return LOGIN_RECHECK_SECONDS
+    if status == "not_running":            # 只是看本機有沒有開，很輕，開了之後要快點出現
+        return NOT_RUNNING_RECHECK_SECONDS
     if status == "verify_required":        # 暫停期滿再試（真正的暫停在 providers/gemini.py）
         return VERIFY_RECHECK_SECONDS
     return min(max(current, base) * 2, MAX_BACKOFF_SECONDS)

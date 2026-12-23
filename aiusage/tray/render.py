@@ -16,7 +16,7 @@ SIZE = 64
 K = 4                       # 放大倍率
 N = SIZE * K
 
-BRAND = {"claude": "#d97757", "gemini": "#4c8df6", "codex": "#10a37f"}
+BRAND = {"claude": "#d97757", "gemini": "#4c8df6", "codex": "#10a37f", "antigravity": "#a56ef5"}
 STYLES = {                  # 設定值 → 設定頁上的名稱
     "bars": "數字＋進度條", "number": "純數字", "plate": "色塊",
     "ring": "圓環", "battery": "電池", "double": "雙數字",

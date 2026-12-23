@@ -21,7 +21,7 @@ def test_every_style_draws(style, s, w):
 def test_providers_and_alerts_look_different(style):
     def draw(p, s, w=90):
         return R.render_icon(s, w, provider=p, style=style).tobytes()
-    assert len({draw(p, 80) for p in R.BRAND}) == 3
+    assert len({draw(p, 80) for p in R.BRAND}) == len(R.BRAND) == 4
     # 目前用量一樣，但每週快用完：顏色要變
     assert draw("claude", 80, 90) != draw("claude", 80, 5)
 

@@ -48,10 +48,12 @@ def test_store_roundtrip_and_build(tmp_path, monkeypatch):
                           parts=[("Gemini", part), ("副帳號", out)])
     status_store.save("gemini", both, both)
     secs = overview.build(cfg.normalize({}), NOW)
-    assert [s.title for s in secs] == ["Claude", "Gemini", "Gemini（副帳號）", "Codex"]
-    assert [s.provider for s in secs] == ["claude", "gemini", "gemini", "codex"]     # 代表色靠這個
+    assert [s.title for s in secs] == ["Claude", "Gemini", "Gemini（副帳號）", "Codex", "Antigravity"]
+    assert [s.provider for s in secs] == ["claude", "gemini", "gemini", "codex", "antigravity"]     # 代表色靠這個
     c = secs[0]
-    assert c.rows[0].pace_warn and "舊資料" in c.right and "網路" in c.problem and c.notes
+    assert c.stale and c.right == "讀取失敗，14:00 的資料" and c.problem == "" and c.notes
+    assert c.rows[0].used == 60 and not c.rows[0].pace and c.rows[0].marker is None      # 舊數字不預測
+    assert not secs[1].stale and secs[1].rows[0].pace
     assert secs[2].rows == [] and "尚未登入" in secs[2].problem
     assert secs[3].problem == "讀取中…"
 
@@ -72,3 +74,26 @@ def test_expired_login_shows_what_to_do():
     assert overview.make_section("Codex", st, None, NOW).problem == st.message
     st = ProviderStatus("codex", "login_required", "找不到 Codex 登入檔", fetched_at=NOW)
     assert "設定" in overview.make_section("Codex", st, None, NOW).problem
+
+
+def test_failed_without_old_data_and_old_data_from_another_day():
+    err = ProviderStatus("codex", "error", "網路連不上", fetched_at=NOW)
+    s = overview.make_section("Codex", err, None, NOW)
+    assert s.stale and s.right == "讀取失敗" and "網路" in s.problem
+    ok = ProviderStatus("codex", "ok", "", "go", [win(5, 3)], NOW - timedelta(days=2))
+    assert overview.make_section("Codex", err, ok, NOW).right == "讀取失敗，12/20 14:00 的資料"
+
+
+def test_antigravity_closed(tmp_path, monkeypatch):
+    monkeypatch.setattr(status_store, "BASE_DIR", tmp_path)
+    s = cfg.normalize({f"show_{k}": k == "antigravity" for k in cfg.PROVIDER_KEYS})
+    off = ProviderStatus("antigravity", "not_running", "沒有開", fetched_at=NOW)
+    status_store.save("antigravity", off, None)
+    assert overview.build(s, NOW) == []                      # 沒裝的人不會看到這一區
+    part = ProviderStatus("antigravity", "ok", "", "Pro", [win(10, 3)], NOW)
+    ok = ProviderStatus("antigravity", "ok", "", "Pro", [win(10, 3)], NOW,
+                        parts=[("Gemini", part), ("Claude／GPT", part)])
+    status_store.save("antigravity", off, ok)
+    sec, = overview.build(s, NOW)
+    assert sec.stale and sec.right == "讀取失敗，14:00 的資料" and not sec.problem
+    assert [r.label for r in sec.rows] == ["Gemini 5 小時", "Claude／GPT 5 小時"]
