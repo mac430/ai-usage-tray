@@ -66,6 +66,7 @@ def test_opening_login_window_ends_pause(env, monkeypatch):
     profile, page, _ = env
     page("", SORRY)
     gemini.fetch(profile)
+    monkeypatch.setattr(cdp, "kill_orphan_headless", lambda _p: 0)      # Windows 上會真的啟動 PowerShell
     monkeypatch.setattr(gemini.subprocess, "Popen", lambda *a, **k: None)
     gemini.launch_login_window(profile)
     assert not gemini._verify_until(profile)
