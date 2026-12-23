@@ -97,3 +97,18 @@ def test_antigravity_closed(tmp_path, monkeypatch):
     sec, = overview.build(s, NOW)
     assert sec.stale and sec.right == "讀取失敗，14:00 的資料" and not sec.problem
     assert [r.label for r in sec.rows] == ["Gemini 5 小時", "Claude／GPT 5 小時"]
+
+
+def test_compact_row_and_tip():
+    r = overview.make_row(win(60, 3), NOW, NOW)
+    assert r.left == "3時0分" and r.pace_warn
+    assert overview.row_tip(r).splitlines() == [
+        "5 小時：已用 60%", "3 小時 0 分後重設（17:00）", "照目前速度，約 15:20 用完", "白線＝這段時間已過 40%"]
+    assert overview.make_row(win(5, 70, 604800), NOW, NOW).left == "2天22時"
+    assert overview.make_row(UsageWindow("session", "5 小時", 0), NOW, NOW).left == "—"
+
+
+def test_gemini_labels_match_other_providers():
+    w = UsageWindow("session", "目前用量", 5), UsageWindow("weekly", "每週上限", 5)
+    st = ProviderStatus("gemini", "ok", "", "pro", list(w), NOW)
+    assert [r.label for r in overview.make_section("Gemini", st, None, NOW).rows] == ["5 小時", "每週"]

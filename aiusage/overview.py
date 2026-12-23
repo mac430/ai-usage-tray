@@ -18,8 +18,9 @@ class Row:
     label: str
     used: float
     level: str                     # ok / warn / crit（百分比文字的顏色）
-    reset: str
-    pace: str                      # 預測的一句話
+    left: str                      # 多久後重設（短）
+    reset: str                     # 重設時間（完整，滑鼠移上去才顯示）
+    pace: str                      # 預測的一句話；要警告時才直接顯示
     pace_warn: bool
     marker: Optional[float]        # 時間標記的位置 0~1
 
@@ -36,6 +37,19 @@ class Section:
     stale: bool = False            # 這次沒讀到：標題前畫紅色 ✕，數字是舊的（變灰）
 
 
+_SHORT_LABEL = {"目前用量": "5 小時", "每週上限": "每週"}      # Gemini 用量頁的說法，統一成跟其他家一樣
+
+
+def row_tip(r: Row) -> str:
+    """滑鼠移到那一行時顯示的完整說明。"""
+    lines = [f"{r.label}：已用 {r.used:g}%", r.reset]
+    if r.pace:
+        lines.append(r.pace)
+    if r.marker is not None:
+        lines.append(f"白線＝這段時間已過 {r.marker * 100:.0f}%")
+    return "\n".join(lines)
+
+
 def fmt_left(seconds: float) -> str:
     m = max(0, int(seconds // 60))
     d, h, m = m // 1440, m % 1440 // 60, m % 60
@@ -44,18 +58,25 @@ def fmt_left(seconds: float) -> str:
     return f"{h} 小時 {m} 分" if h else f"{m} 分"
 
 
+def short_left(seconds: float) -> str:
+    return fmt_left(seconds).replace(" 小時", "時").replace(" ", "")
+
+
 def make_row(w: UsageWindow, measured_at: Optional[datetime], now: datetime) -> Row:
     if w.resets_at and w.resets_at <= now:      # 讀到之後已經重設過，舊數字不能再拿來預測
-        return Row(w.label, w.used_percent, level(w.remaining_percent), "已到重設時間，等下次更新", "", False, None)
+        return Row(w.label, w.used_percent, level(w.remaining_percent), "已重設", "已到重設時間，等下次更新", "", False, None)
     pace, warn = describe(w, forecast(w, measured_at))
     if w.resets_at:
         fmt = "%H:%M" if w.resets_at.date() == now.date() else "%m/%d %H:%M"
-        reset = f"{fmt_left((w.resets_at - now).total_seconds())}後重設（{w.resets_at.strftime(fmt)}）"
+        seconds = (w.resets_at - now).total_seconds()
+        left = short_left(seconds)
+        reset = f"{fmt_left(seconds)}後重設（{w.resets_at.strftime(fmt)}）"
     else:
+        left = "—"
         reset = f"重設：{w.resets_raw}" if w.resets_raw else "還沒開始計時"
     at_now = forecast(w, now)
     return Row(w.label, w.used_percent, LEVEL_CRIT if warn else level(w.remaining_percent),
-               reset, pace, warn, at_now.elapsed if at_now else None)
+               left, reset, pace, warn, at_now.elapsed if at_now else None)
 
 
 def make_section(name: str, cur: ProviderStatus, last_ok: Optional[ProviderStatus], now: datetime) -> Section:
@@ -79,7 +100,7 @@ def make_section(name: str, cur: ProviderStatus, last_ok: Optional[ProviderStatu
     for gname, p in groups:
         for w in p.windows:
             r = make_row(w, shown.fetched_at, now)
-            r.label = f"{gname} {r.label}".strip()
+            r.label = f"{gname} {_SHORT_LABEL.get(r.label, r.label)}".strip()
             if sec.stale:                                           # 舊數字不能拿來預測
                 r.pace, r.pace_warn, r.marker = "", False, None
             sec.rows.append(r)
