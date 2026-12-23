@@ -66,6 +66,9 @@ def _short_pct(w: UsageWindow, show_used: bool) -> str:
     return f"{(w.used_percent if show_used else w.remaining_percent):g}%"
 
 
+_SHORT_STATUS = {"login_required": "未登入", "verify_required": "需要驗證"}
+
+
 def _combined_tooltip(name: str, st: ProviderStatus, stale: bool, show_used: bool) -> str:
     """合併顯示：每個帳號一行「名稱 目前／每週」。提示最多 127 字，所以寫得很短。"""
     lines = [f"{name}（{'已使用' if show_used else '剩餘'}：目前／每週）"]
@@ -74,7 +77,7 @@ def _combined_tooltip(name: str, st: ProviderStatus, stale: bool, show_used: boo
         if p.status == "ok" and (s or w):
             lines.append(f"{pname} {_short_pct(s, show_used) if s else '-'}／{_short_pct(w, show_used) if w else '-'}")
         else:
-            lines.append(f"{pname} {'未登入' if p.status == 'login_required' else '讀取失敗'}")
+            lines.append(f"{pname} {_SHORT_STATUS.get(p.status, '讀取失敗')}")
     if stale:
         lines.append("資料可能過期")
     return "\n".join(lines)[:127]
@@ -83,6 +86,7 @@ def _combined_tooltip(name: str, st: ProviderStatus, stale: bool, show_used: boo
 def status_text(st: ProviderStatus) -> str:
     return {
         "login_required": "需要重新登入",
+        "verify_required": "需要驗證",
         "parse_error": "讀不懂頁面",
         "error": "讀取失敗",
     }.get(st.status, st.status) + (f"（{st.message}）" if st.message else "")
@@ -154,10 +158,10 @@ def pick_display(current: ProviderStatus, last_ok: Optional[ProviderStatus],
     """決定圖示要畫什麼。回傳 (要畫的資料, 是否過期, 失敗時的符號)。
     - 本次成功：畫本次資料。
     - 本次失敗但 2 小時內有成功過：畫上次資料並標為過期。
-    - 其他：不畫數字，畫符號（登入問題「!」，其他「?」）。"""
+    - 其他：不畫數字，畫符號（要使用者處理的「!」，其他「?」）。"""
     if current.status == "ok":
         return current, False, ""
-    symbol = "!" if current.status == "login_required" else "?"
+    symbol = "!" if current.status in ("login_required", "verify_required") else "?"
     if last_ok and last_ok.fetched_at and \
             (now - last_ok.fetched_at).total_seconds() <= STALE_AFTER_SECONDS and \
             current.status != "login_required":
@@ -167,6 +171,12 @@ def pick_display(current: ProviderStatus, last_ok: Optional[ProviderStatus],
 
 MAX_BACKOFF_SECONDS = 30 * 60
 LOGIN_RECHECK_SECONDS = 30 * 60
+VERIFY_RECHECK_SECONDS = 3600 + 30
+
+
+def verify_names(name: str, st: ProviderStatus) -> set[str]:
+    """哪些帳號被要求驗證（發通知用）。"""
+    return {n for n, p in (st.parts or [(name, st)]) if p.status == "verify_required"}
 
 
 def next_interval(status: str, base: int, current: int) -> int:
@@ -176,4 +186,6 @@ def next_interval(status: str, base: int, current: int) -> int:
         return base
     if status == "login_required":
         return LOGIN_RECHECK_SECONDS
+    if status == "verify_required":        # 暫停期滿再試（真正的暫停在 providers/gemini.py）
+        return VERIFY_RECHECK_SECONDS
     return min(max(current, base) * 2, MAX_BACKOFF_SECONDS)

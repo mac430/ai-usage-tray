@@ -119,11 +119,12 @@ class _Page:
 def read_page_text(
     chrome: Path, profile: Path, url: str, *,
     ready: Callable[[str], bool], wait_seconds: float = 20, startup_timeout: float = 30,
-    extra_args: Optional[list[str]] = None,
+    extra_args: Optional[list[str]] = None, stop_url: Optional[Callable[[str], bool]] = None,
 ) -> tuple[str, str]:
-    """開啟 url，輪詢頁面文字直到 ready(text) 為真或逾時。回傳 (文字, 最終網址)。失敗丟 CdpError。
+    """開啟 url，輪詢頁面文字直到 ready(text) 為真、網址符合 stop_url 或逾時。回傳 (文字, 最終網址)。失敗丟 CdpError。
     設定檔被先前殘留的背景 Chrome 佔住時，清掉它再試一次。"""
-    kw = dict(ready=ready, wait_seconds=wait_seconds, startup_timeout=startup_timeout, extra_args=extra_args)
+    kw = dict(ready=ready, wait_seconds=wait_seconds, startup_timeout=startup_timeout, extra_args=extra_args,
+              stop_url=stop_url)
     try:
         return _read_once(chrome, profile, url, **kw)
     except ProfileBusy:
@@ -136,7 +137,7 @@ def read_page_text(
 def _read_once(
     chrome: Path, profile: Path, url: str, *,
     ready: Callable[[str], bool], wait_seconds: float, startup_timeout: float,
-    extra_args: Optional[list[str]],
+    extra_args: Optional[list[str]], stop_url: Optional[Callable[[str], bool]] = None,
 ) -> tuple[str, str]:
     profile.mkdir(parents=True, exist_ok=True)
     try:
@@ -168,6 +169,8 @@ def _read_once(
         while True:
             try:
                 text = page.eval_str("document.body ? document.body.innerText : ''")
+                if stop_url and stop_url(page.eval_str("location.href")):
+                    break
             except CdpError:
                 text = ""   # 頁面跳轉中
             if ready(text) or time.monotonic() >= end:

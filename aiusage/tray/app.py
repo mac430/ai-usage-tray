@@ -21,7 +21,7 @@ from .. import instances, updater
 from .. import settings as cfg
 from .. import setup_checks, status_store
 from . import winutil
-from .logic import AlertTracker, menu_lines, next_interval, pick_display, should_hide, tooltip
+from .logic import AlertTracker, menu_lines, next_interval, pick_display, should_hide, tooltip, verify_names
 from .render import render_icon
 
 log = logging.getLogger("aiusage.tray")
@@ -67,6 +67,7 @@ class TrayApp:
         self._apply_settings(cfg.load())
         self._interval = self.base_interval
         self._alerts = AlertTracker(name, cfg.thresholds(self.settings))
+        self._verify_seen: set[str] = set()      # 已經通知過「需要驗證」的帳號
 
     # ── 設定 ────────────────────────────────────────────────
     def _apply_settings(self, s: dict) -> None:
@@ -199,6 +200,12 @@ class TrayApp:
         status_store.save(self.key, st, last_ok)
         self._interval = next_interval(st.status, self.base_interval, self._interval)
         self._render()
+        need = verify_names(self.name, st)
+        if self.notify_on:
+            for n in sorted(need - self._verify_seen):
+                self._notify(f"{n} 需要驗證", "Google 要確認你不是機器人。打開「設定」→「帳號」→「Gemini」，"
+                             "按「開啟登入視窗」完成驗證。")
+        self._verify_seen = need
         for title, msg in self._alert_events(st):
             if self.notify_on:
                 self._notify(title, msg)

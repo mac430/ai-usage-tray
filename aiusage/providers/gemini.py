@@ -3,23 +3,27 @@
 - 不碰你平常的 Chrome 設定檔。
 - 只造訪 gemini.google.com/usage。
 - 讀到的頁面文字只在記憶體中解析，不寫入硬碟、不記錄 email。
+- 遇到 Google 的「我不是機器人」頁：不嘗試通過，停止讀取那個帳號 1 小時，請使用者自己開視窗處理。
 """
 from __future__ import annotations
 
+import json
 import os
 import re
 import subprocess
+import time
 from datetime import datetime
 from pathlib import Path
 from typing import Optional
 
 from ..model import ProviderStatus
-from ..paths import GEMINI_PROFILE_DIR
-from .gemini_parse import PROVIDER, parse_usage_text
+from ..paths import BASE_DIR, GEMINI_PROFILE_DIR
+from .gemini_parse import PROVIDER, is_verify_url, parse_usage_text
 
 USAGE_URL = "https://gemini.google.com/usage"
 PAGE_TIMEOUT_MS = 60_000
 WAIT_FOR_DATA_MS = 20_000
+VERIFY_PAUSE_SECONDS = 3600
 
 _CHROME_CANDIDATES = [
     Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "Google/Chrome/Application/chrome.exe",
@@ -44,11 +48,52 @@ def find_chrome() -> Path:
     raise FileNotFoundError("找不到 chrome.exe")
 
 
+# ── Google 驗證頁：暫停讀取 ───────────────────────────────────
+def _verify_path() -> Path:
+    return BASE_DIR / "gemini-verify.json"
+
+
+def _load_verify() -> dict:
+    """{設定檔資料夾名稱: 暫停到什麼時候（秒）}"""
+    try:
+        d = json.loads(_verify_path().read_text(encoding="utf-8"))
+        return d if isinstance(d, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _set_verify(profile: Path, until: float) -> None:
+    """until=0 代表解除暫停。"""
+    d = _load_verify()
+    if not until and profile.name not in d:
+        return
+    d.pop(profile.name, None)
+    if until:
+        d[profile.name] = until
+    try:
+        BASE_DIR.mkdir(parents=True, exist_ok=True)
+        _verify_path().write_text(json.dumps(d), encoding="utf-8")
+    except OSError:
+        pass
+
+
+def _verify_until(profile: Path) -> float:
+    v = _load_verify().get(profile.name)
+    now = time.time()
+    return v if isinstance(v, (int, float)) and now < v <= now + VERIFY_PAUSE_SECONDS else 0
+
+
+def _verify_status(until: float) -> ProviderStatus:
+    return ProviderStatus(PROVIDER, "verify_required", "到「設定」按「開啟登入視窗」完成 Google 驗證，"
+                          f"{datetime.fromtimestamp(until):%H:%M} 前暫停讀取", fetched_at=_now())
+
+
 def launch_login_window(profile: Optional[Path] = None) -> subprocess.Popen:
     """非阻塞：開一個正常（無自動化旗標）的 Chrome 視窗，讓使用者在專用設定檔登入 Google。
     回傳 Popen，呼叫端可用 .wait() 等使用者關閉視窗。"""
     profile = profile or GEMINI_PROFILE_DIR
     profile.mkdir(parents=True, exist_ok=True)
+    _set_verify(profile, 0)               # 使用者要自己處理了，之後恢復正常讀取
     chrome = find_chrome()
     # 背景讀取卡住時（例如被 Google 要求驗證）會有 headless Chrome 佔著設定檔，
     # 這時新視窗會被交給它而不顯示，所以先清掉（只動 --headless 的，不會關到使用者的視窗）。
@@ -69,18 +114,23 @@ def run_login() -> None:
     input("登入完成並關閉 Chrome 視窗後，按 Enter ... ")
 
 
-def fetch(profile: Optional[Path] = None) -> ProviderStatus:
-    """讀取一次。永遠回傳 ProviderStatus，不丟例外（錯誤放在 status/message）。"""
+def fetch(profile: Optional[Path] = None, force: bool = False) -> ProviderStatus:
+    """讀取一次。永遠回傳 ProviderStatus，不丟例外（錯誤放在 status/message）。
+    force：使用者按「檢查登入」時用，被 Google 要求驗證的暫停期間也照樣讀。"""
     now = _now()
     profile = profile or GEMINI_PROFILE_DIR
     if not profile.is_dir():
         return ProviderStatus(PROVIDER, "login_required", "尚未登入", fetched_at=now)
+    until = _verify_until(profile)
+    if until and not force:
+        return _verify_status(until)
     try:
         from .cdp import CdpError, read_page_text
         text, final_url = read_page_text(
             find_chrome(), profile, USAGE_URL,
             ready=lambda t: bool(_DATA_READY_RE.search(t)),
             wait_seconds=WAIT_FOR_DATA_MS / 1000, startup_timeout=PAGE_TIMEOUT_MS / 1000,
+            stop_url=is_verify_url,
         )
     except FileNotFoundError:
         return ProviderStatus(PROVIDER, "error", "找不到 Chrome，請先安裝 Google Chrome", fetched_at=now)
@@ -91,7 +141,14 @@ def fetch(profile: Optional[Path] = None) -> ProviderStatus:
     except Exception as e:  # noqa: BLE001
         return ProviderStatus(PROVIDER, "error", f"{type(e).__name__}: {str(e)[:150]}", fetched_at=now)
 
-    return parse_usage_text(text, _now(), final_url)
+    st = parse_usage_text(text, _now(), final_url)
+    if st.status == "verify_required":
+        until = time.time() + VERIFY_PAUSE_SECONDS
+        _set_verify(profile, until)
+        return _verify_status(until)
+    if st.status == "ok":
+        _set_verify(profile, 0)
+    return st
 
 
 def _tightness(st: ProviderStatus) -> float:
@@ -109,6 +166,9 @@ def combine(parts: list[tuple[str, ProviderStatus]]) -> ProviderStatus:
                               windows=list(worst.windows), fetched_at=now, parts=parts)
     if parts and all(st.status == "login_required" for _n, st in parts):
         return ProviderStatus(PROVIDER, "login_required", "所有帳號都未登入", fetched_at=now, parts=parts)
+    verify = next((st for _n, st in parts if st.status == "verify_required"), None)
+    if verify:
+        return ProviderStatus(PROVIDER, "verify_required", verify.message, fetched_at=now, parts=parts)
     msg = next((st.message for _n, st in parts if st.message), "")
     return ProviderStatus(PROVIDER, "error", msg, fetched_at=now, parts=parts)
 

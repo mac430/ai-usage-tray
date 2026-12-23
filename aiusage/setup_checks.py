@@ -50,6 +50,8 @@ def describe(st: ProviderStatus) -> tuple[bool, str]:
         return True, f"已連線{plan}：" + "，".join(parts)
     if st.status == "login_required":
         return False, "尚未登入" + (f"：{st.message}" if st.message else "")
+    if st.status == "verify_required":
+        return False, "Google 要求驗證：按「開啟登入視窗」，勾選「我不是機器人」，看到用量頁後關掉視窗，再按「檢查登入」"
     return False, f"讀取失敗（{st.status}）" + (f"：{st.message}" if st.message else "")
 
 

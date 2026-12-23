@@ -482,7 +482,7 @@ class SettingsWindow(tk.Tk):
 
         def work():
             from .providers.gemini import fetch
-            return fetch(profile)
+            return fetch(profile, force=True)
 
         def done(res) -> None:
             ok, text = sc.describe(res) if not isinstance(res, Exception) else (False, f"檢查失敗：{res}")

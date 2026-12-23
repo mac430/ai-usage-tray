@@ -11,6 +11,7 @@ from __future__ import annotations
 import re
 from datetime import datetime, timedelta
 from typing import Optional
+from urllib.parse import urlsplit
 
 from ..model import ProviderStatus, UsageWindow
 
@@ -140,11 +141,21 @@ def _make_window(key: str, label: str, section: str, now: datetime) -> Optional[
     )
 
 
+def is_verify_url(url: str) -> bool:
+    """Google 的「我不是機器人」頁：google.com/sorry/…（原本要去的網址會放在它的參數裡）。"""
+    u = urlsplit(url)
+    host = u.hostname or ""
+    return (host == "google.com" or host.endswith(".google.com")) and u.path.startswith("/sorry")
+
+
 def parse_usage_text(text: str, now: datetime, final_url: str = "") -> ProviderStatus:
     """text：頁面 body 的文字；now：帶時區的目前時間；final_url：瀏覽器最後停留的網址。"""
     def status(st: str, msg: str = "", **kw) -> ProviderStatus:
         return ProviderStatus(provider=PROVIDER, status=st, message=msg,
                               fetched_at=now, **kw)
+
+    if is_verify_url(final_url):        # 要最先判斷：這個網址的參數裡也有 gemini.google.com/usage
+        return status("verify_required", "Google 要求驗證")
 
     if final_url and "gemini.google.com/usage" not in final_url:
         return status("login_required", f"被導向別的網址（{final_url.split('?')[0]}）：尚未登入，"
