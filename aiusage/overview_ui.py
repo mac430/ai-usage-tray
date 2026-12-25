@@ -115,7 +115,7 @@ class OverviewWindow(tk.Tk):
             if sec.right:
                 text(right, bottom - self.px(1), sec.right, self.f_small, DIM, "se")
             y = bottom + self.px(4)
-            if sec.stale:
+            if sec.stale and sec.rows:
                 self._tips.append((y_head, y, STALE_TIP))
             label_w = max((self.m_text.measure(r.label) for r in sec.rows), default=0)
             for r in sec.rows:

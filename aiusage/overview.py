@@ -34,7 +34,7 @@ class Section:
     rows: list[Row] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
     problem: str = ""
-    stale: bool = False            # 這次沒讀到：標題前畫紅色 ✕，數字是舊的（變灰）
+    stale: bool = False            # 這次沒讀到：標題前畫紅色 ✕；有上次的數字就變灰顯示
 
 
 _SHORT_LABEL = {"目前用量": "5 小時", "每週上限": "每週"}      # Gemini 用量頁的說法，統一成跟其他家一樣
@@ -81,17 +81,15 @@ def make_row(w: UsageWindow, measured_at: Optional[datetime], now: datetime) -> 
 
 def make_section(name: str, cur: ProviderStatus, last_ok: Optional[ProviderStatus], now: datetime) -> Section:
     sec = Section(name, cur.provider)
-    if cur.status == "login_required":
-        if "過期" in cur.message:            # 例如「登入已過期，開一下 Codex 讓它自動更新」
-            sec.problem = cur.message
-        else:
-            sec.problem = f"{cur.message or '尚未登入'}（按下面的「設定」登入）"
+    sec.stale = cur.status != "ok"           # 不管什麼原因，讀不到就打叉
+    if cur.status == "login_required" and "過期" not in cur.message:      # 沒登入或已登出：不顯示舊數字
+        sec.right = "讀取失敗"
+        sec.problem = f"{cur.message or '尚未登入'}（按下面的「設定」登入）"
         return sec
-    sec.stale = cur.status != "ok"
     shown = last_ok if sec.stale else cur
     if shown is None:
         sec.right = "讀取失敗"
-        sec.problem = status_text(cur)
+        sec.problem = cur.message if "過期" in cur.message else status_text(cur)
         return sec
     if cur.status == "verify_required" or "過期" in cur.message:     # 只留使用者要動手處理的說明
         sec.problem = cur.message

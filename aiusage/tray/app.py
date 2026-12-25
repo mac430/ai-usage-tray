@@ -62,7 +62,7 @@ class TrayApp:
         self._stop = threading.Event()
         self._icon = None  # pystray.Icon
         self.provider = key.split("-")[0]        # gemini-a2 → gemini（決定代表色）
-        if self.provider == "antigravity":       # 沒開時讀不到，重開機後總覽仍要有上次的數字
+        if self.provider != "gemini":            # 重開機後就算讀不到，總覽仍有上次的數字；Gemini 會換帳號，不沿用
             saved = status_store.load(key)
             self._last_ok = saved[1] if saved else None
         self._started = time.time()

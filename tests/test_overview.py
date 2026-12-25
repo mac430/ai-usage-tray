@@ -71,9 +71,14 @@ def test_corrupt_status_file(tmp_path, monkeypatch):
 
 def test_expired_login_shows_what_to_do():
     st = ProviderStatus("codex", "login_required", "登入已過期，開一下 Codex 讓它自動更新", fetched_at=NOW)
-    assert overview.make_section("Codex", st, None, NOW).problem == st.message
+    s = overview.make_section("Codex", st, None, NOW)
+    assert s.stale and s.right == "讀取失敗" and s.problem == st.message
+    ok = ProviderStatus("codex", "ok", "", "go", [win(24, 3)], NOW - timedelta(minutes=30))
+    s = overview.make_section("Codex", st, ok, NOW)                  # 有上次的數字就一起顯示
+    assert s.stale and s.right == "讀取失敗，13:30 的資料" and s.rows[0].used == 24 and s.problem == st.message
     st = ProviderStatus("codex", "login_required", "找不到 Codex 登入檔", fetched_at=NOW)
-    assert "設定" in overview.make_section("Codex", st, None, NOW).problem
+    s = overview.make_section("Codex", st, ok, NOW)
+    assert s.stale and "設定" in s.problem and s.rows == []          # 沒登入：打叉，但不留舊數字
 
 
 def test_failed_without_old_data_and_old_data_from_another_day():
