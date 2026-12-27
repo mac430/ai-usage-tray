@@ -38,8 +38,11 @@ _ZH_TIME_RE = re.compile(
 _MONTHS = {m: i for i, m in enumerate(
     ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"], 1)}
 _EN_TIME_RE = re.compile(
-    r"^(?:([A-Za-z]{3,9})\.?\s+(\d{1,2}),?\s*)?(\d{1,2}):(\d{2})\s*([AaPp][Mm])?$"
+    r"^(?:([A-Za-z]{3,9})\.?\s+(\d{1,2}),?\s*(?:at\s+)?)?(\d{1,2}):(\d{2})\s*([AaPp][Mm])?$"
 )
+
+
+JUST_RESET = timedelta(minutes=5)      # 頁面只寫到分鐘，剛好在重設前後讀到的寬限
 
 
 def _hour24(hour: int, period: Optional[str]) -> int:
@@ -60,7 +63,7 @@ def _hour24(hour: int, period: Optional[str]) -> int:
 
 def parse_reset_time(raw: str, now: datetime) -> Optional[datetime]:
     """把「上午2:14」「11月24日下午10:14」之類的文字轉成帶時區的 datetime。
-    只有時間：取 now 之後最近的那一次。有月日：取今年，若已過去超過一天則取明年。
+    只有時間：取 now 之後最近的那一次（剛過幾分鐘的算剛重設，不是明天）。有月日：取今年，若已過去超過一天則取明年。
     看不懂就回傳 None。"""
     s = raw.strip().rstrip("。.").strip()
     month = day = None
@@ -97,7 +100,7 @@ def parse_reset_time(raw: str, now: datetime) -> Optional[datetime]:
                 cand = cand.replace(year=now.year + 1)
             return cand
         cand = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
-        if cand <= now:
+        if cand <= now - JUST_RESET:
             cand += timedelta(days=1)
         return cand
     except ValueError:
@@ -156,6 +159,9 @@ def parse_usage_text(text: str, now: datetime, final_url: str = "") -> ProviderS
 
     if is_verify_url(final_url):        # 要最先判斷：這個網址的參數裡也有 gemini.google.com/usage
         return status("verify_required", "Google 要求驗證")
+
+    if final_url.startswith(("chrome-error:", "chrome:", "about:", "data:")):      # 網頁沒打開，跟登入無關
+        return status("error", "網路連不上，打不開用量頁")
 
     if final_url and "gemini.google.com/usage" not in final_url:
         return status("login_required", f"被導向別的網址（{final_url.split('?')[0]}）：尚未登入，"

@@ -5,6 +5,7 @@
 """
 from __future__ import annotations
 
+import logging
 import subprocess
 import sys
 import time
@@ -13,6 +14,8 @@ from . import instances
 from . import settings as cfg
 from .setup_checks import gemini_profile_exists
 from .tray import winutil
+
+log = logging.getLogger("aiusage.launcher")
 
 
 def spawn(key: str) -> subprocess.Popen:
@@ -26,7 +29,10 @@ def start_enabled_icons(s: dict | None = None) -> list[str]:
     s = s or cfg.load()
     keys = cfg.icon_keys(s)
     for key in keys:
-        spawn(key)
+        try:
+            spawn(key)
+        except OSError:                 # 一個開不起來（例如被防毒擋住）不影響其他圖示
+            log.exception("spawn %s failed", key)
     return keys
 
 

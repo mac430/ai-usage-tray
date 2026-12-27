@@ -1,7 +1,7 @@
 """托盤顯示用的純邏輯（不依賴 Windows / pystray，可在任何系統測試）。"""
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import Optional
 
@@ -35,6 +35,17 @@ def fmt_reset(w: UsageWindow, now: Optional[datetime] = None) -> str:
     return t.strftime("%m/%d %H:%M")
 
 
+def reset_note(w: UsageWindow, now: Optional[datetime] = None) -> str:
+    if not w.resets_at and not w.resets_raw:       # 還沒開始用，伺服器就不給重設時間
+        return "還沒開始計時"
+    return f"{fmt_reset(w, now)} 重設"
+
+
+def clip(text: str, limit: int) -> str:
+    """Windows 的長度限制以 UTF-16 計算，表情符號一個算兩個；超過會直接出錯。"""
+    return text.encode("utf-16-le")[: limit * 2].decode("utf-16-le", "ignore")
+
+
 def fmt_remaining(w: UsageWindow) -> str:
     return f"{w.remaining_percent:g}%"
 
@@ -50,16 +61,16 @@ def tooltip(name: str, st: ProviderStatus, stale: bool = False, show_used: bool 
         return _combined_tooltip(name, st, stale, show_used)
     head = f"{name} {st.plan.title()}".strip()
     if st.status != "ok" and not st.windows:
-        return f"{head}：{status_text(st)}"[:127]
+        return clip(f"{head}：{status_text(st)}", 127)
     s, w = st.window("session"), st.window("weekly")
     parts = [head]
     if s:
-        parts.append(f"{s.label} {fmt_pct(s, show_used)}（{fmt_reset(s)} 重設）")
+        parts.append(f"{s.label} {fmt_pct(s, show_used)}（{reset_note(s)}）")
     if w:
-        parts.append(f"{w.label} {fmt_pct(w, show_used)}（{fmt_reset(w)} 重設）")
+        parts.append(f"{w.label} {fmt_pct(w, show_used)}（{reset_note(w)}）")
     if stale:
         parts.append("資料可能過期")
-    return "\n".join(parts)[:127]
+    return clip("\n".join(parts), 127)
 
 
 def _short_pct(w: UsageWindow, show_used: bool) -> str:
@@ -80,7 +91,7 @@ def _combined_tooltip(name: str, st: ProviderStatus, stale: bool, show_used: boo
             lines.append(f"{pname} {_SHORT_STATUS.get(p.status, '讀取失敗')}")
     if stale:
         lines.append("資料可能過期")
-    return "\n".join(lines)[:127]
+    return clip("\n".join(lines), 127)
 
 
 def status_text(st: ProviderStatus) -> str:
@@ -102,12 +113,12 @@ def menu_lines(st: ProviderStatus, now: Optional[datetime] = None, show_used: bo
                 lines.append(f"{pname}：{status_text(p)}")
             for w in p.windows:
                 lines.append(f"{pname}｜{w.label}：已用 {w.used_percent:g}%（剩 {fmt_remaining(w)}），"
-                             f"{fmt_reset(w, now)} 重設")
+                             f"{reset_note(w, now)}")
         if st.fetched_at:
             lines.append(f"更新於 {st.fetched_at.strftime('%H:%M:%S')}")
         return lines
     for w in st.windows:
-        lines.append(f"{w.label}：已用 {w.used_percent:g}%（剩 {fmt_remaining(w)}），{fmt_reset(w, now)} 重設")
+        lines.append(f"{w.label}：已用 {w.used_percent:g}%（剩 {fmt_remaining(w)}），{reset_note(w, now)}")
     lines += st.notes
     if st.status != "ok":
         lines.append(status_text(st))
@@ -144,9 +155,20 @@ class AlertTracker:
             if newly:
                 fired.update(newly)   # 同時跨過多個門檻，只發一則通知
                 events.append((f"{self.name} 額度剩 {rem:g}%",
-                               f"{w.label}已用 {w.used_percent:g}%，{fmt_reset(w)} 重設"))
+                               f"{w.label}已用 {w.used_percent:g}%，{reset_note(w)}"))
             self._last_remaining[w.key] = rem
         return events
+
+
+def keep_last_ok(prev: Optional[ProviderStatus], st: ProviderStatus) -> Optional[ProviderStatus]:
+    """更新「最近一次成功的資料」。合併多個帳號時，這次沒讀到的帳號沿用它自己上次的數字。"""
+    if st.status != "ok":
+        return prev
+    if not st.parts or prev is None or not prev.parts:
+        return st
+    old = {n: p for n, p in prev.parts if p.status == "ok"}
+    return replace(st, parts=[
+        (n, old[n] if n in old and p.status not in ("ok", "login_required") else p) for n, p in st.parts])
 
 
 def should_hide(current: Optional[ProviderStatus]) -> bool:

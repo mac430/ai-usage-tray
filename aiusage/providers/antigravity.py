@@ -8,6 +8,7 @@
 """
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import re
@@ -84,7 +85,7 @@ def _plan(base: str, token: str) -> str:
     try:
         info = _ask(base, token, "GetUserStatus")["userStatus"]["planStatus"]["planInfo"]
         return str(info.get("planName") or "")
-    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+    except (OSError, http.client.HTTPException, ValueError, KeyError, TypeError, AttributeError):
         return ""
 
 
@@ -141,7 +142,7 @@ def fetch() -> ProviderStatus:
                 except urllib.error.HTTPError as e:
                     problem = f"Antigravity 回應 HTTP {e.code}"
                     continue
-                except (OSError, ValueError):
+                except (OSError, http.client.HTTPException, ValueError):     # 不是這個埠：換下一個
                     continue
                 return parse_quota(data, now, _plan(base, hub["token"]))
         return ProviderStatus(PROVIDER, "error", problem, fetched_at=now)

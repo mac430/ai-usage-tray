@@ -48,9 +48,12 @@ def single_instance(name: str) -> bool:
     if not is_windows():
         return True
     import ctypes
-    handle = ctypes.windll.kernel32.CreateMutexW(None, False, f"Local\\ai-usage-tray-{name}")
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)      # 直接呼叫 GetLastError 可能已被別的呼叫蓋掉
+    k32.CreateMutexW.restype = ctypes.c_void_p
+    ctypes.set_last_error(0)
+    handle = k32.CreateMutexW(None, False, f"Local\\ai-usage-tray-{name}")
     _mutex_handles.append(handle)
-    return ctypes.windll.kernel32.GetLastError() != 183  # ERROR_ALREADY_EXISTS
+    return ctypes.get_last_error() != 183                     # ERROR_ALREADY_EXISTS
 
 
 def frozen() -> bool:
@@ -112,7 +115,7 @@ def remove_icon_exe(key: str) -> None:
 
 def icon_command(key: str, args: list[str]) -> list[str]:
     """啟動某個圖示的指令列：打包版優先用該圖示專屬的 exe（找不到就退回主程式）。"""
-    if frozen():
+    if frozen() and (key in ICON_EXE or key.startswith("gemini-")):      # 設定頁、總覽視窗用主程式就好
         exe = ensure_icon_exe(os.path.dirname(sys.executable), key)
         if exe:
             return [exe] + args
@@ -151,22 +154,28 @@ def desktop_shortcut_exists() -> bool:
     return os.path.isfile(os.path.join(_desktop_dir(), "AI 用量.lnk"))
 
 
-def create_desktop_shortcut() -> None:
+def create_desktop_shortcut() -> bool:
     """用 PowerShell 在桌面建立「AI 用量」捷徑（打開設定頁，並啟動勾選的圖示）。
-    路徑用環境變數傳給 PowerShell，不直接拼進指令：使用者名稱含 ' 之類的字元也不會壞。"""
+    路徑用環境變數傳給 PowerShell，不直接拼進指令：使用者名稱含 ' 之類的字元也不會壞。
+    回傳有沒有成功。"""
     import subprocess
     cmd = self_command(["settings"])
+    lnk = os.path.join(_desktop_dir(), "AI 用量.lnk")
     env = dict(os.environ,
                AIU_TARGET=cmd[0],
                AIU_ARGS=" ".join(f'"{a}"' for a in cmd[1:]),
                AIU_WORKDIR=os.path.dirname(cmd[0]),
-               AIU_LNK=os.path.join(_desktop_dir(), "AI 用量.lnk"))
+               AIU_LNK=lnk)
     ps = ("$ws=New-Object -ComObject WScript.Shell;"
           "$l=$ws.CreateShortcut($env:AIU_LNK);"
           "$l.TargetPath=$env:AIU_TARGET;$l.Arguments=$env:AIU_ARGS;"
           "$l.WorkingDirectory=$env:AIU_WORKDIR;$l.Save()")
-    subprocess.run(["powershell", "-NoProfile", "-Command", ps], env=env,
-                   creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0), check=False)
+    try:
+        r = subprocess.run(["powershell", "-NoProfile", "-Command", "$ErrorActionPreference='Stop';" + ps], env=env,
+                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0), check=False, timeout=30)
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return r.returncode == 0 and os.path.isfile(lnk)
 
 
 def autostart_enabled(key: str) -> bool:
@@ -185,7 +194,7 @@ def set_autostart(key: str, enabled: bool) -> None:
     if not is_windows():
         return
     import winreg
-    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY, 0, winreg.KEY_SET_VALUE) as k:
+    with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, RUN_KEY, 0, winreg.KEY_SET_VALUE) as k:
         for legacy in ("ai-usage-tray-gemini", "ai-usage-tray-codex"):   # 舊版各自啟動的項目
             try:
                 winreg.DeleteValue(k, legacy)

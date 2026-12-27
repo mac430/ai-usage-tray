@@ -225,13 +225,13 @@ class OverviewWindow(tk.Tk):
         if cfg.request_time("quit") > self._opened:
             self.destroy()
             return
+        self.after(1000, self._tick)             # 先排下一次：這次出錯也不會從此不再更新
         keys = cfg.icon_keys(cfg.load())
         seen = (tuple(cfg.mtime(status_store.status_path(k)) for k in keys),
                 cfg.mtime(cfg.settings_path()), int(time.time() // 60))
         if seen != self._seen:
             self._seen = seen
             self.render()
-        self.after(1000, self._tick)
 
     def _watch_focus(self) -> None:
         """點到別的地方就關掉；從沒拿到過焦點的話不關，免得一開就消失。"""

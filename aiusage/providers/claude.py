@@ -25,7 +25,7 @@ from typing import Any, Optional
 from .. import __version__
 from .. import settings as cfg
 from ..model import ProviderStatus, UsageWindow
-from ..paths import BASE_DIR
+from ..paths import BASE_DIR, read_text, write_text
 
 PROVIDER = "claude"
 USAGE_URL = "https://api.anthropic.com/api/oauth/usage"
@@ -168,7 +168,7 @@ def _state_path() -> Path:
 
 def _load_state() -> dict:
     try:
-        d = json.loads(_state_path().read_text(encoding="utf-8"))
+        d = json.loads(read_text(_state_path()))
         return d if isinstance(d, dict) else {}
     except (OSError, ValueError):
         return {}
@@ -177,10 +177,7 @@ def _load_state() -> dict:
 def _save_state(**changes) -> None:
     d = {**_load_state(), **changes}
     try:
-        BASE_DIR.mkdir(parents=True, exist_ok=True)
-        tmp = _state_path().with_suffix(f".{os.getpid()}.tmp")
-        tmp.write_text(json.dumps(d), encoding="utf-8")
-        os.replace(tmp, _state_path())
+        write_text(_state_path(), json.dumps(d))
     except OSError:
         pass
 
@@ -275,6 +272,13 @@ def _blocked(until: float, now: datetime) -> ProviderStatus:
 
 def fetch() -> ProviderStatus:
     """永不丟例外。"""
+    try:
+        return _fetch()
+    except Exception as e:  # noqa: BLE001
+        return _error(type(e).__name__, datetime.now().astimezone())
+
+
+def _fetch() -> ProviderStatus:
     now = datetime.now().astimezone()
     ts = time.time()
     try:
@@ -306,5 +310,3 @@ def fetch() -> ProviderStatus:
         return _error(f"HTTP {e.code}", now)
     except OSError:                              # URLError、逾時都屬於 OSError
         return _error("網路連不上", now)
-    except Exception as e:  # noqa: BLE001
-        return _error(type(e).__name__, now)

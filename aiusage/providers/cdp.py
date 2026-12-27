@@ -35,8 +35,10 @@ class ProfileBusy(CdpError):
 _ORPHAN_PS = (
     "$p=$env:AIU_PROFILE;"
     "$n=0;"
+    # 路徑後面要是結尾、空白、引號或 \\：gemini-profile 不能連 gemini-profile-a2（別的帳號）一起關掉
+    "$re=[regex]::Escape($p) + '(?=[\\s\"\\\\]|$)';"
     "Get-CimInstance Win32_Process -Filter \"Name='chrome.exe'\" | "
-    "Where-Object { $_.CommandLine -and $_.CommandLine.Contains($p) -and $_.CommandLine.Contains('--headless') } | "
+    "Where-Object { $_.CommandLine -match $re -and $_.CommandLine.Contains('--headless') } | "
     "ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue; $n++ };"
     "$n"
 )
@@ -179,8 +181,11 @@ def _read_once(
         final_url = page.eval_str("location.href")
         try:
             page.call("Browser.close")   # 讓 Chrome 正常存檔（登入 cookie）後結束
-            proc.wait(timeout=10)
         except Exception:  # noqa: BLE001
+            pass                         # Chrome 可能還沒回應就先斷線，仍然要等它存完
+        try:
+            proc.wait(timeout=10)
+        except subprocess.TimeoutExpired:
             pass
         return text, final_url
     except OSError as e:

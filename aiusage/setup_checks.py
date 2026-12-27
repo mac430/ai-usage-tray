@@ -50,7 +50,9 @@ def describe(st: ProviderStatus) -> tuple[bool, str]:
         plan = f"（{st.plan.upper()}）" if st.plan else ""
         return True, f"已連線{plan}：" + "，".join(parts)
     if st.status == "login_required":
-        return False, "尚未登入" + (f"：{st.message}" if st.message else "")
+        if "過期" in st.message:
+            return False, st.message
+        return False, "尚未登入" + (f"：{st.message}" if st.message not in ("", "尚未登入") else "")
     if st.status == "not_running":
         return False, f"{st.message}。打開並登入 Antigravity 後再按一次「檢查」"
     if st.status == "verify_required":

@@ -13,6 +13,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -24,12 +25,13 @@ from pathlib import Path
 from typing import Callable, Optional
 
 from . import __version__
-from .paths import BASE_DIR
+from .paths import BASE_DIR, read_text, write_text
 
 REPO = "mac430/ai-usage-tray"
 LATEST_API = f"https://api.github.com/repos/{REPO}/releases/latest"
 RELEASES_PAGE = f"https://github.com/{REPO}/releases"
 CHECK_EVERY_SECONDS = 24 * 3600
+RETRY_SECONDS = 3600            # 檢查失敗（例如剛開機還沒連上網路）多久後再試
 ALLOWED_DOWNLOAD_HOSTS = ("https://github.com/", "https://objects.githubusercontent.com/",
                           "https://release-assets.githubusercontent.com/")
 
@@ -107,7 +109,7 @@ def _state_path() -> Path:
 
 def load_state() -> dict:
     try:
-        d = json.loads(_state_path().read_text(encoding="utf-8"))
+        d = json.loads(read_text(_state_path()))
         return d if isinstance(d, dict) else {}
     except (OSError, ValueError):
         return {}
@@ -117,8 +119,7 @@ def save_state(**changes) -> dict:
     d = load_state()
     d.update(changes)
     try:
-        BASE_DIR.mkdir(parents=True, exist_ok=True)
-        _state_path().write_text(json.dumps(d), encoding="utf-8")
+        write_text(_state_path(), json.dumps(d))
     except OSError:
         pass
     return d
@@ -132,13 +133,19 @@ def available_version() -> Optional[str]:
 
 def due(now: Optional[float] = None) -> bool:
     last = load_state().get("last_check", 0)
-    return (now or time.time()) - float(last or 0) >= CHECK_EVERY_SECONDS
+    if isinstance(last, bool) or not isinstance(last, (int, float)):
+        return True
+    return not 0 <= (now or time.time()) - last < CHECK_EVERY_SECONDS      # 時鐘調過、記錄在未來也要檢查
 
 
 def check_now() -> Release:
     """立刻查一次並記下結果（給設定頁的按鈕與每日自動檢查共用）。"""
     save_state(last_check=time.time())
-    rel = fetch_latest()
+    try:
+        rel = fetch_latest()
+    except Exception:
+        save_state(last_check=time.time() - CHECK_EVERY_SECONDS + RETRY_SECONDS)
+        raise
     save_state(latest=rel.version)
     return rel
 
@@ -179,9 +186,10 @@ def download_and_verify(rel: Release, dest: Path,
     with zipfile.ZipFile(zpath) as z:
         for m in z.namelist():                     # 擋掉 ../ 之類跳出資料夾的路徑
             target = (out / m).resolve()
-            if not str(target).startswith(str(out.resolve())):
+            if not target.is_relative_to(out.resolve()):
                 raise RuntimeError("壓縮檔內容不安全，已放棄更新")
         z.extractall(out)
+    zpath.unlink(missing_ok=True)
     hits = list(out.rglob("AIUsageTray.exe"))
     if not hits:
         raise RuntimeError("壓縮檔裡找不到 AIUsageTray.exe")
@@ -202,8 +210,10 @@ do {
 if ($left) { $left | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }; Start-Sleep -Seconds 1 }
 Get-Process -Name 'AIUsageTray*' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
 robocopy $Src $Dst /E /IS /IT /R:5 /W:1 /NFL /NDL /NJH /NP | Out-File $Log -Append -Encoding utf8
-"robocopy exit $LASTEXITCODE" | Out-File $Log -Append -Encoding utf8
+$code = $LASTEXITCODE
+"robocopy exit $code" | Out-File $Log -Append -Encoding utf8
 Start-Process (Join-Path $Dst 'AIUsageTray.exe') -ArgumentList 'autostart'
+Remove-Item $Src -Recurse -Force -ErrorAction SilentlyContinue
 "done $(Get-Date)" | Out-File $Log -Append -Encoding utf8
 """
 
@@ -250,9 +260,13 @@ def start_install(new_dir: Path, work: Path) -> None:
 
 def prepare_and_install(rel: Release, progress: Callable[[str], None] = lambda _m: None) -> None:
     work = Path(tempfile.mkdtemp(prefix="aiusage-update-"))
-    new_dir = download_and_verify(rel, work, progress)
-    progress("安裝中，圖示會暫時消失，幾秒後自動重新開啟…")
-    start_install(new_dir, work)
+    try:
+        new_dir = download_and_verify(rel, work, progress)
+        progress("安裝中，圖示會暫時消失，幾秒後自動重新開啟…")
+        start_install(new_dir, work)
+    except BaseException:
+        shutil.rmtree(work, ignore_errors=True)
+        raise
 
 
 def open_release_page(url: str = RELEASES_PAGE) -> None:

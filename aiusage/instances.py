@@ -36,16 +36,23 @@ def register(key: str) -> None:
         pass
 
 
-def registered_versions() -> dict[int, str]:
-    """pid → 登記的版本。"""
+def registered_versions(images: Optional[dict[int, str]] = None) -> dict[int, str]:
+    """pid → 登記的版本。有給 images（pid → 執行檔）就略過對不上的登記：
+    登記檔不會刪，同一個 pid 之後可能被別的程序拿去用。"""
     out: dict[int, str] = {}
     for p in BASE_DIR.glob("running-*.json"):
         try:
             d = json.loads(p.read_text(encoding="utf-8"))
-            out[int(d["pid"])] = str(d.get("version", ""))
+            pid = int(d["pid"])
+            if images is None or _name(images.get(pid, "")) == _name(str(d.get("exe", ""))):
+                out[pid] = str(d.get("version", ""))
         except (OSError, ValueError, KeyError, TypeError):
             pass
     return out
+
+
+def _name(path: str) -> str:
+    return os.path.basename(path).lower()
 
 
 def _norm(path: str) -> str:
@@ -122,8 +129,8 @@ def stop_other_versions() -> list[int]:
     if sys.platform != "win32" or not getattr(sys, "frozen", False):
         return []
     try:
-        stale = pick_stale(_list_processes(), os.getpid(), os.path.dirname(sys.executable),
-                           registered_versions())
+        procs = _list_processes()
+        stale = pick_stale(procs, os.getpid(), os.path.dirname(sys.executable), registered_versions(dict(procs)))
     except Exception:  # noqa: BLE001
         log.exception("list processes failed")
         return []

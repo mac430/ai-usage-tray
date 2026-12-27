@@ -10,8 +10,10 @@
 from __future__ import annotations
 
 import logging
+import logging.handlers
 import threading
 import time
+import zlib
 from datetime import datetime
 from typing import Callable, Optional
 
@@ -21,19 +23,21 @@ from .. import instances, updater
 from .. import settings as cfg
 from .. import setup_checks, status_store
 from . import winutil
-from .logic import AlertTracker, menu_lines, next_interval, pick_display, should_hide, tooltip, verify_names
+from .logic import (AlertTracker, clip, keep_last_ok, menu_lines, next_interval, pick_display, should_hide, tooltip,
+                    verify_names)
 from .render import render_icon
 
 log = logging.getLogger("aiusage.tray")
 
 WATCH_SECONDS = 2
-UPDATE_CHECK_DELAY = 60          # 啟動 1 分鐘後才第一次檢查更新，之後每小時看一次是否滿一天
+UPDATE_CHECK_DELAY = 60          # 啟動 1～2 分鐘後才第一次檢查更新（各圖示錯開），之後每小時看一次是否滿一天
 UPDATE_POLL_SECONDS = 3600
 
 
 def _setup_logging(key: str) -> None:
     BASE_DIR.mkdir(parents=True, exist_ok=True)
-    handler = logging.FileHandler(BASE_DIR / f"tray-{key}.log", encoding="utf-8")
+    handler = logging.handlers.RotatingFileHandler(
+        BASE_DIR / f"tray-{key}.log", maxBytes=1_000_000, backupCount=1, encoding="utf-8")
     handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s"))
     log.addHandler(handler)
     log.setLevel(logging.INFO)
@@ -67,9 +71,11 @@ class TrayApp:
             self._last_ok = saved[1] if saved else None
         self._started = time.time()
         self._settings_mtime = cfg.mtime(cfg.settings_path())
+        self._last_refresh = self._refresh_request()
+        self._alerts = AlertTracker(name)
         self._apply_settings(cfg.load())
+        self._alerts.thresholds = cfg.thresholds(self.settings)
         self._interval = self.base_interval
-        self._alerts = AlertTracker(name, cfg.thresholds(self.settings))
         self._verify_seen: set[str] = set()      # 已經通知過「需要驗證」的帳號
 
     # ── 設定 ────────────────────────────────────────────────
@@ -79,17 +85,20 @@ class TrayApp:
         self.notify_on = s["notify"]
         self.base_interval = s["interval_minutes"] * 60
         if self._name_fn is not None:
-            self.name = self._name_fn(s)
+            self.name = self._alerts.name = self._name_fn(s)
+
+    def _refresh_request(self) -> tuple[float, float]:
+        """最近一次「全部更新」和「只更新這一家」的時間。"""
+        return cfg.request_time("refresh"), cfg.request_time("refresh", self.provider)
 
     def _watch_loop(self) -> None:
         """設定檔變了就重新讀；有人請求更新／結束就照做。"""
-        last_refresh = cfg.request_time("refresh")
-        next_update_check = time.time() + UPDATE_CHECK_DELAY
+        next_update_check = time.time() + UPDATE_CHECK_DELAY + zlib.crc32(self.key.encode()) % 60
         while not self._stop.wait(WATCH_SECONDS):
-            if time.time() >= next_update_check:
-                next_update_check = time.time() + UPDATE_POLL_SECONDS
-                self._maybe_check_update()
             try:
+                if time.time() >= next_update_check:
+                    next_update_check = time.time() + UPDATE_POLL_SECONDS
+                    self._maybe_check_update()
                 m = cfg.mtime(cfg.settings_path())
                 if m != self._settings_mtime:
                     self._settings_mtime = m
@@ -108,20 +117,27 @@ class TrayApp:
                                         or s["gemini_display"] != old["gemini_display"])
                     if s["interval_minutes"] != old["interval_minutes"] or (
                             self.key.startswith("gemini") and accounts_changed):
+                        if [a["id"] for a in s["gemini_accounts"]] != [a["id"] for a in old["gemini_accounts"]] \
+                                or s["gemini_display"] != old["gemini_display"]:
+                            with self._lock:
+                                self._last_ok = None        # 換成別的帳號組合，舊數字不能沿用
                         self.on_refresh_self()      # 間隔、帳號或顯示方式變了：重新讀一次
                     self._render()
                 if cfg.request_time("quit") > self._started:
                     self.on_quit_self()
                     return
-                r = cfg.request_time("refresh")
-                if r != last_refresh:
-                    last_refresh = r
+                r = self._refresh_request()
+                if r != self._last_refresh:
+                    self._last_refresh = r
                     self.on_refresh_self()
             except Exception:
                 log.exception("watch loop error")
 
     def _maybe_check_update(self) -> None:
-        """每天一次：有新版本就通知一次（同一版本只通知一次），並在右鍵選單顯示。"""
+        """每天一次：有新版本就通知一次（同一版本只通知一次），並在右鍵選單顯示。
+        隱藏中的圖示發不出通知，留給看得到的圖示檢查。"""
+        if self._icon is None or not self._icon.visible:
+            return
         if not self.settings.get("auto_update_check", True) or not updater.due():
             return
         try:
@@ -198,8 +214,9 @@ class TrayApp:
             if st.status != "not_running" or self._current is None or self._current.status != st.status:
                 log.info("poll status=%s message=%s", st.status, st.message)     # 沒開時每分鐘看一次，不重複記
             self._current = st
-            if st.status == "ok":
-                self._last_ok = st
+            self._last_ok = keep_last_ok(self._last_ok, st)
+            if self.provider == "gemini" and st.status == "login_required":
+                self._last_ok = None            # 登出了，之後可能換別的帳號登入
             last_ok = self._last_ok
         status_store.save(self.key, st, last_ok)
         self._interval = next_interval(st.status, self.base_interval, self._interval)
@@ -227,7 +244,7 @@ class TrayApp:
     def _notify(self, title: str, message: str) -> None:
         try:
             if self._icon is not None:
-                self._icon.notify(message, title)
+                self._icon.notify(clip(message, 255), clip(title, 63))
         except Exception:
             log.exception("notify failed")
 
@@ -239,10 +256,12 @@ class TrayApp:
     def on_refresh_all(self, icon=None, item=None) -> None:
         self.on_refresh_self()
         cfg.request("refresh")      # 其他圖示（包括目前隱藏的）也一起更新
+        self._last_refresh = self._refresh_request()     # 自己已經在更新了，不要再讀第二次
 
     def on_settings(self, icon=None, item=None) -> None:
         if self._open_settings is not None:
             try:
+                winutil.allow_foreground()
                 self._open_settings()
             except Exception:
                 log.exception("open settings failed")
@@ -305,7 +324,10 @@ class TrayApp:
         )
 
         def setup(icon):
-            icon.visible = True
+            try:
+                icon.visible = True
+            except Exception:                    # 圖示暫時出不來也要繼續讀，之後重畫時會再試
+                log.exception("show icon failed")
             threading.Thread(target=self._poll_loop, daemon=True).start()
             threading.Thread(target=self._watch_loop, daemon=True).start()
 

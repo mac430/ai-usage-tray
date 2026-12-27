@@ -17,7 +17,7 @@ DEFAULT_ID = "default"
 DISPLAY_MODES = ("separate", "combined")
 MAX_ACCOUNTS = 6
 MAX_NAME = 16
-_ID_RE = re.compile(r"^[a-z0-9]{1,8}$")
+_ID_RE = re.compile(r"[a-z0-9]{1,8}")
 
 
 def default_accounts() -> list[dict]:
@@ -25,7 +25,7 @@ def default_accounts() -> list[dict]:
 
 
 def normalize_accounts(raw) -> list[dict]:
-    """驗證帳號清單：id 唯一且只含小寫英數、名稱非空，第一個永遠是 default。"""
+    """驗證帳號清單：id 唯一且只含小寫英數、名稱非空且不重複，第一個永遠是 default。"""
     out: list[dict] = []
     seen: set[str] = set()
     if isinstance(raw, list):
@@ -33,7 +33,7 @@ def normalize_accounts(raw) -> list[dict]:
             if not isinstance(a, dict):
                 continue
             aid, name = str(a.get("id", "")), str(a.get("name", "")).strip()[:MAX_NAME]
-            if aid in seen or not (aid == DEFAULT_ID or _ID_RE.match(aid)):
+            if aid in seen or not (aid == DEFAULT_ID or _ID_RE.fullmatch(aid)):
                 continue
             seen.add(aid)
             out.append({"id": aid, "name": name or ("Gemini" if aid == DEFAULT_ID else aid)})
@@ -41,13 +41,22 @@ def normalize_accounts(raw) -> list[dict]:
         out.insert(0, default_accounts()[0])
     else:                                     # default 排第一
         out.sort(key=lambda a: a["id"] != DEFAULT_ID)
-    return out[:MAX_ACCOUNTS]
+    out = out[:MAX_ACCOUNTS]
+    names: set[str] = set()
+    for a in out:                             # 合併顯示時用名稱分辨帳號，同名的要加編號
+        base, n = a["name"], 2
+        while a["name"] in names:
+            a["name"] = f"{base[:MAX_NAME - 2]} {n}"
+            n += 1
+        names.add(a["name"])
+    return out
 
 
 def new_id(accounts: list[dict]) -> str:
+    """還留著登入資料夾的 id 也跳過，新帳號才不會接到以前刪不乾淨的登入。"""
     used = {a["id"] for a in accounts}
     n = 2
-    while f"a{n}" in used:
+    while f"a{n}" in used or profile_dir(f"a{n}").exists():
         n += 1
     return f"a{n}"
 
@@ -64,7 +73,7 @@ def account_id_of(key: str) -> str | None:
     """圖示代號 → 帳號 id（不是 Gemini 圖示就回傳 None）。"""
     if key == "gemini":
         return DEFAULT_ID
-    if key.startswith("gemini-") and _ID_RE.match(key[7:]):
+    if key.startswith("gemini-") and _ID_RE.fullmatch(key[7:]):
         return key[7:]
     return None
 

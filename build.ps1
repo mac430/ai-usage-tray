@@ -5,7 +5,7 @@ $app = "$env:LOCALAPPDATA\Programs\AIUsageTray-exe"
 Write-Host "[1/6] 結束正在跑的圖示"
 # 用名稱關（以系統管理員權限開的程序，一般權限讀不到路徑，用路徑比對會漏掉）
 Get-Process -Name "AIUsageTray*" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
-Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -like "*run_tray.py*" } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+Get-CimInstance Win32_Process | Where-Object { $_.Name -like "python*" -and $_.CommandLine -like "*run_tray.py*" } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
 Start-Sleep -Seconds 1
 if (Get-Process -Name "AIUsageTray*" -ErrorAction SilentlyContinue) {
     throw "有 AIUsageTray 程式關不掉（可能是用系統管理員權限開的）。請用「以系統管理員身分執行」的 PowerShell 執行：Stop-Process -Name AIUsageTray* -Force，再重新執行打包"

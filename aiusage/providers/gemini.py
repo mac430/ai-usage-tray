@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import json
 import os
-import re
+import shutil
 import subprocess
 import time
 from datetime import datetime
@@ -17,8 +17,8 @@ from pathlib import Path
 from typing import Optional
 
 from ..model import ProviderStatus
-from ..paths import BASE_DIR, GEMINI_PROFILE_DIR
-from .gemini_parse import PROVIDER, is_verify_url, parse_usage_text
+from ..paths import BASE_DIR, GEMINI_PROFILE_DIR, read_text, write_text
+from .gemini_parse import _PCT_RE, PROVIDER, is_verify_url, parse_usage_text
 
 USAGE_URL = "https://gemini.google.com/usage"
 PAGE_TIMEOUT_MS = 60_000
@@ -31,10 +31,11 @@ _CHROME_CANDIDATES = [
     Path(os.environ.get("LOCALAPPDATA", "")) / "Google/Chrome/Application/chrome.exe",
 ]
 
-# 頁面出現「已使用 N%」或「N% used」就代表資料載入完成。
-# 在 Python 端每秒輪詢頁面文字（Gemini 頁面啟用 Trusted Types，不在頁面內注入等待腳本）。
-_DATA_READY_RE = re.compile(r"(已使用|used)\s*\d+\s*%|\d+\s*%\s*used", re.I)
-POLL_INTERVAL_MS = 1000
+
+def _ready(text: str) -> bool:
+    """兩個上限的「已使用 N%」都出現才算載入完成（只出現一個就讀，會變成看不懂頁面）。
+    在 Python 端每秒輪詢頁面文字（Gemini 頁面啟用 Trusted Types，不在頁面內注入等待腳本）。"""
+    return len(_PCT_RE.findall(text)) >= 2
 
 
 def _now() -> datetime:
@@ -56,7 +57,7 @@ def _verify_path() -> Path:
 def _load_verify() -> dict:
     """{設定檔資料夾名稱: 暫停到什麼時候（秒）}"""
     try:
-        d = json.loads(_verify_path().read_text(encoding="utf-8"))
+        d = json.loads(read_text(_verify_path()))
         return d if isinstance(d, dict) else {}
     except (OSError, ValueError):
         return {}
@@ -71,8 +72,7 @@ def _set_verify(profile: Path, until: float) -> None:
     if until:
         d[profile.name] = until
     try:
-        BASE_DIR.mkdir(parents=True, exist_ok=True)
-        _verify_path().write_text(json.dumps(d), encoding="utf-8")
+        write_text(_verify_path(), json.dumps(d))
     except OSError:
         pass
 
@@ -105,6 +105,20 @@ def launch_login_window(profile: Optional[Path] = None) -> subprocess.Popen:
     ])
 
 
+def delete_profile(profile: Path, tries: int = 6) -> bool:
+    """刪掉專用設定檔（登入資料）。背景讀取中的 Chrome 會鎖住檔案，先關掉再刪；刪乾淨才回傳 True。"""
+    from .cdp import kill_orphan_headless
+    for i in range(tries):
+        kill_orphan_headless(profile)
+        shutil.rmtree(profile, ignore_errors=True)
+        if not profile.exists():
+            _set_verify(profile, 0)
+            return True
+        if i < tries - 1:
+            time.sleep(1)
+    return False
+
+
 def run_login() -> None:
     """命令列版：開視窗後等你按 Enter。"""
     print(f"專用設定檔：{GEMINI_PROFILE_DIR}")
@@ -128,7 +142,7 @@ def fetch(profile: Optional[Path] = None, force: bool = False) -> ProviderStatus
         from .cdp import CdpError, read_page_text
         text, final_url = read_page_text(
             find_chrome(), profile, USAGE_URL,
-            ready=lambda t: bool(_DATA_READY_RE.search(t)),
+            ready=_ready,
             wait_seconds=WAIT_FOR_DATA_MS / 1000, startup_timeout=PAGE_TIMEOUT_MS / 1000,
             stop_url=is_verify_url,
         )
@@ -169,7 +183,7 @@ def combine(parts: list[tuple[str, ProviderStatus]]) -> ProviderStatus:
     verify = next((st for _n, st in parts if st.status == "verify_required"), None)
     if verify:
         return ProviderStatus(PROVIDER, "verify_required", verify.message, fetched_at=now, parts=parts)
-    msg = next((st.message for _n, st in parts if st.message), "")
+    msg = next((st.message for _n, st in parts if st.message and st.status != "login_required"), "")
     return ProviderStatus(PROVIDER, "error", msg, fetched_at=now, parts=parts)
 
 

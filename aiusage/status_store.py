@@ -3,14 +3,13 @@
 from __future__ import annotations
 
 import json
-import os
 from dataclasses import asdict
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Optional
 
 from .model import ProviderStatus, UsageWindow
-from .paths import BASE_DIR
+from .paths import BASE_DIR, read_text, write_text
 
 
 def status_path(key: str) -> Path:
@@ -34,18 +33,22 @@ def _from_dict(d: Optional[dict]) -> Optional[ProviderStatus]:
 def save(key: str, current: ProviderStatus, last_ok: Optional[ProviderStatus]) -> None:
     data = {"current": asdict(current), "last_ok": asdict(last_ok) if last_ok else None}
     try:
-        BASE_DIR.mkdir(parents=True, exist_ok=True)
-        tmp = status_path(key).with_suffix(".tmp")
-        tmp.write_text(json.dumps(data, ensure_ascii=False, default=datetime.isoformat), encoding="utf-8")
-        os.replace(tmp, status_path(key))
-    except OSError:                    # 總覽視窗剛好在讀；下次更新再寫
+        write_text(status_path(key), json.dumps(data, ensure_ascii=False, default=datetime.isoformat))
+    except OSError:                    # 寫不進去就等下次更新
+        pass
+
+
+def remove(key: str) -> None:
+    try:
+        status_path(key).unlink(missing_ok=True)
+    except OSError:
         pass
 
 
 def load(key: str) -> Optional[tuple[ProviderStatus, Optional[ProviderStatus]]]:
     """回傳 (最近一次結果, 最近一次成功的結果)；沒有檔案或格式不對回傳 None。"""
     try:
-        d = json.loads(status_path(key).read_text(encoding="utf-8"))
+        d = json.loads(read_text(status_path(key)))
         cur = _from_dict(d["current"])
         return (cur, _from_dict(d["last_ok"])) if cur else None
     except (OSError, ValueError, KeyError, TypeError, AttributeError):

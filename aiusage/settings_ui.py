@@ -9,7 +9,7 @@ import base64
 import io
 import os
 import queue
-import shutil
+import threading
 import time
 import tkinter as tk
 from tkinter import messagebox, simpledialog, ttk
@@ -18,7 +18,7 @@ from . import __version__
 from . import settings as cfg
 from . import setup_checks as sc
 from . import accounts as acc
-from . import updater
+from . import status_store, updater
 from .paths import BASE_DIR
 from .tray import winutil
 from .tray.render import STYLES, render_icon
@@ -36,13 +36,17 @@ class SettingsWindow(tk.Tk):
         self.first_run = first_run
         self._q: "queue.Queue[tuple]" = queue.Queue()
         self._login_proc = None
+        self._removing: set[str] = set()             # 正在背景刪除登入資料的帳號 id
         self._gemini_status: dict[str, str] = {}     # 帳號 id → 最近一次檢查結果
         self._loading = True
         self.s = cfg.load()
         if first_run:
             self.s = cfg.save(self.s)          # 之後就不算第一次了
             if winutil.is_windows():
-                winutil.set_autostart("all", True)
+                try:
+                    winutil.set_autostart("all", True)
+                except OSError:                # 公司電腦可能鎖住；設定頁還是要打得開
+                    pass
                 winutil.create_desktop_shortcut()
         self._build()
         self._loading = False
@@ -120,7 +124,8 @@ class SettingsWindow(tk.Tk):
         ttk.Button(row, text="開啟登入視窗", command=self.open_gemini_login).pack(side="left")
         self.btn_gcheck = ttk.Button(row, text="檢查登入", command=self.check_gemini)
         self.btn_gcheck.pack(side="left", padx=8)
-        ttk.Button(row, text="登出", command=self.gemini_logout).pack(side="left")
+        self.btn_glogout = ttk.Button(row, text="登出", command=self.gemini_logout)
+        self.btn_glogout.pack(side="left")
         self.gemini_var = tk.StringVar(value="● 尚未檢查")
         ttk.Label(g, textvariable=self.gemini_var, wraplength=WRAP, justify="left").pack(anchor="w", padx=10, pady=(0, 8))
         self._refresh_gemini_accounts()
@@ -246,7 +251,7 @@ class SettingsWindow(tk.Tk):
         box = ttk.LabelFrame(f, text=" 啟動 ")
         box.pack(fill="x", **PAD)
         self.var_autostart = tk.BooleanVar(value=winutil.autostart_enabled("all"))
-        self.var_autostart.trace_add("write", lambda *_a: winutil.set_autostart("all", self.var_autostart.get()))
+        self.var_autostart.trace_add("write", lambda *_a: self._on_autostart())
         ttk.Checkbutton(box, text="開機自動啟動", variable=self.var_autostart,
                         state="normal" if winutil.is_windows() else "disabled").pack(anchor="w", padx=10, pady=3)
         row = ttk.Frame(box); row.pack(fill="x", padx=10, pady=(3, 8))
@@ -276,7 +281,10 @@ class SettingsWindow(tk.Tk):
     def _save(self, **changes) -> None:
         if self._loading:
             return
-        self.s = cfg.update(**changes)
+        try:
+            self.s = cfg.update(**changes)
+        except OSError as e:
+            messagebox.showerror(WINDOW_TITLE, f"設定沒有存成功（{type(e).__name__}），請再試一次。")
 
     def _on_toggle_icon(self, key: str) -> None:
         if self._loading:
@@ -308,10 +316,18 @@ class SettingsWindow(tk.Tk):
         self.var_warn.set(self.s["alert_warn"])     # 顯示修正後的值（例如第二門檻不能高於第一）
         self.var_crit.set(self.s["alert_crit"])
 
+    def _on_autostart(self) -> None:
+        try:
+            winutil.set_autostart("all", self.var_autostart.get())
+        except OSError as e:
+            messagebox.showerror(WINDOW_TITLE, f"開機啟動沒有設定成功（{type(e).__name__}）。")
+
     def _make_shortcut(self) -> None:
         if winutil.is_windows():
-            winutil.create_desktop_shortcut()
-            messagebox.showinfo(WINDOW_TITLE, "已在桌面建立「AI 用量」捷徑（點了會打開這個設定頁）。")
+            if winutil.create_desktop_shortcut():
+                messagebox.showinfo(WINDOW_TITLE, "已在桌面建立「AI 用量」捷徑（點了會打開這個設定頁）。")
+            else:
+                messagebox.showerror(WINDOW_TITLE, "捷徑沒有建立成功。")
 
     def _open_logs(self) -> None:
         BASE_DIR.mkdir(parents=True, exist_ok=True)
@@ -374,13 +390,13 @@ class SettingsWindow(tk.Tk):
 
     # ── 背景工作 → 主執行緒 ────────────────────────────────
     def _pump(self) -> None:
+        self.after(150, self._pump)      # 先排下一次：某個工作出錯也不會讓後面的結果都出不來
         try:
             while True:
                 fn = self._q.get_nowait()
                 fn()
         except queue.Empty:
             pass
-        self.after(150, self._pump)
 
     def _ui(self, fn) -> None:
         self._q.put(fn)
@@ -425,6 +441,13 @@ class SettingsWindow(tk.Tk):
         if self._sel_id() == aid:
             self.gemini_var.set(text)
 
+    def _name_taken(self, name: str, own_id: str = "") -> bool:
+        name = name.strip()[:acc.MAX_NAME]
+        taken = any(a["name"] == name and a["id"] != own_id for a in self._accounts())
+        if taken:
+            messagebox.showinfo(WINDOW_TITLE, f"已經有叫「{name}」的帳號，請換一個名稱。")
+        return taken
+
     def gemini_add(self) -> None:
         accs = self._accounts()
         if len(accs) >= acc.MAX_ACCOUNTS:
@@ -433,7 +456,9 @@ class SettingsWindow(tk.Tk):
         name = simpledialog.askstring(WINDOW_TITLE, "新帳號的名稱（例如：工作、副帳號）：", parent=self)
         if not name or not name.strip():
             return
-        aid = acc.new_id(accs)
+        if self._name_taken(name):
+            return
+        aid = acc.new_id(accs + [{"id": i} for i in self._removing])
         self._save(gemini_accounts=accs + [{"id": aid, "name": name.strip()[:acc.MAX_NAME]}])
         self._refresh_gemini_accounts(aid)
         self._spawn_missing()
@@ -442,7 +467,7 @@ class SettingsWindow(tk.Tk):
     def gemini_rename(self) -> None:
         a = self._sel()
         name = simpledialog.askstring(WINDOW_TITLE, "新的名稱：", initialvalue=a["name"], parent=self)
-        if not name or not name.strip():
+        if not name or not name.strip() or self._name_taken(name, a["id"]):
             return
         accs = [dict(x, name=name.strip()[:acc.MAX_NAME]) if x["id"] == a["id"] else x for x in self._accounts()]
         self._save(gemini_accounts=accs)
@@ -450,24 +475,42 @@ class SettingsWindow(tk.Tk):
 
     def gemini_remove(self) -> None:
         a = self._sel()
-        if a["id"] == acc.DEFAULT_ID:
+        if a["id"] == acc.DEFAULT_ID or self._login_open(a["id"]):
             return
         if not messagebox.askyesno(WINDOW_TITLE, f"要移除「{a['name']}」嗎？\n會刪除這個帳號的專用 Chrome 設定檔（登入資料）。"):
             return
         self._save(gemini_accounts=[x for x in self._accounts() if x["id"] != a["id"]])
         self._refresh_gemini_accounts(acc.DEFAULT_ID)
-        key = acc.icon_key(a["id"])
+        aid, key = a["id"], acc.icon_key(a["id"])
+        self._gemini_status.pop(aid, None)
+        self._removing.add(aid)
+        sc.set_pause(key, True)
 
-        def cleanup():                    # 等那個帳號的圖示自己結束後再刪檔
-            sc.set_pause(key, True)
-            shutil.rmtree(acc.profile_dir(a["id"]), ignore_errors=True)
-            sc.set_pause(key, False)
-            winutil.remove_icon_exe(key)
-        self.after(4000, cleanup)
+        def cleanup():
+            from .providers.gemini import delete_profile
+            time.sleep(4)                 # 等那個帳號的圖示自己結束後再刪檔
+            try:
+                delete_profile(acc.profile_dir(aid))
+                status_store.remove(key)
+                winutil.remove_icon_exe(key)
+            finally:
+                sc.set_pause(key, False)
+                self._removing.discard(aid)
+        # 不是 daemon：馬上關掉設定頁的話，程式會等登入資料刪完才結束
+        threading.Thread(target=cleanup).start()
+
+    def _login_open(self, aid: str) -> bool:
+        """登入視窗還開著就提醒先關掉（兩個 Chrome 不能同時用同一個設定檔）。"""
+        if self._login_proc is None or self._login_proc.poll() is not None:
+            return False
+        self._set_gstatus(aid, "● 請先關閉剛才開啟的 Chrome 登入視窗，再試一次。")
+        return True
 
     def open_gemini_login(self) -> None:
         from .providers.gemini import launch_login_window
         a = self._sel()
+        if self._login_open(a["id"]):
+            return
         key = acc.icon_key(a["id"])
         try:
             sc.set_pause(key, True)
@@ -480,8 +523,7 @@ class SettingsWindow(tk.Tk):
     def check_gemini(self) -> None:
         a = self._sel()
         aid, key, profile = a["id"], acc.icon_key(a["id"]), acc.profile_dir(a["id"])
-        if self._login_proc is not None and self._login_proc.poll() is None:
-            self._set_gstatus(aid, "● 請先關閉剛才開啟的 Chrome 登入視窗，再按「檢查登入」。")
+        if self._login_open(aid):
             return
         if not profile.is_dir():
             self._set_gstatus(aid, "● 尚未登入：按「開啟登入視窗」開始。")
@@ -498,7 +540,7 @@ class SettingsWindow(tk.Tk):
             ok, text = sc.describe(res) if not isinstance(res, Exception) else (False, f"檢查失敗：{res}")
             sc.set_pause(key, False)
             if ok:
-                cfg.request("refresh")      # 讓隱藏中的圖示馬上更新、出現
+                cfg.request("refresh", "gemini")      # 讓隱藏中的圖示馬上更新、出現
             self._ui(lambda: (self._set_gstatus(aid, ("✔ " if ok else "✖ ") + text),
                               self.btn_gcheck.state(["!disabled"])))
 
@@ -510,34 +552,43 @@ class SettingsWindow(tk.Tk):
         if not profile.is_dir():
             self._set_gstatus(aid, "● 目前沒有登入。")
             return
+        if self._login_open(aid):
+            return
         if not messagebox.askyesno(WINDOW_TITLE, f"要登出「{a['name']}」嗎？\n會刪除這個帳號的專用 Chrome 設定檔（不影響你平常用的 Chrome）。"):
             return
         sc.set_pause(key, True)
-        time.sleep(1.5)                       # 等背景讀取用的 Chrome 結束
-        shutil.rmtree(profile, ignore_errors=True)
-        sc.set_pause(key, False)
-        if profile.is_dir():
-            self._set_gstatus(aid, "✖ 有檔案正在使用中，沒刪乾淨。請關閉相關的 Chrome 視窗後再按一次「登出」。")
-        else:
-            self._set_gstatus(aid, "✔ 已登出。這個帳號的圖示會自動隱藏。")
-        cfg.request("refresh")
+        self.btn_glogout.state(["disabled"])
+        self._set_gstatus(aid, "● 登出中…")
+
+        def work():
+            from .providers.gemini import delete_profile
+            return delete_profile(profile)
+
+        def done(res) -> None:
+            sc.set_pause(key, False)
+            cfg.request("refresh", "gemini")
+            text = ("✔ 已登出。這個帳號的圖示會自動隱藏。" if res is True else
+                    "✖ 有檔案正在使用中，沒刪乾淨。請關閉相關的 Chrome 視窗後再按一次「登出」。")
+            self._ui(lambda: (self._set_gstatus(aid, text), self.btn_glogout.state(["!disabled"])))
+
+        sc.run_in_thread(work, done)
 
     # ── Codex / Claude ─────────────────────────────────────
     def check_codex(self) -> None:
         from .providers.codex import fetch
-        self._check(self.codex_var, fetch)
+        self._check(self.codex_var, fetch, "codex")
 
     def check_antigravity(self) -> None:
         from .providers.antigravity import fetch
-        self._check(self.agy_var, fetch)
+        self._check(self.agy_var, fetch, "antigravity")
 
-    def _check(self, var: tk.StringVar, work) -> None:
+    def _check(self, var: tk.StringVar, work, provider: str) -> None:
         var.set("● 檢查中…")
 
         def done(res) -> None:
             ok, text = sc.describe(res) if not isinstance(res, Exception) else (False, f"檢查失敗：{res}")
-            if ok:
-                cfg.request("refresh")
+            if ok:                      # 只請那一家更新：不然每次打開設定頁，Gemini 都會多開好幾次 Chrome
+                cfg.request("refresh", provider)
             self._ui(lambda: var.set(("✔ " if ok else "✖ ") + text))
 
         sc.run_in_thread(work, done)
@@ -557,7 +608,7 @@ class SettingsWindow(tk.Tk):
             else:
                 (ok, text), old = sc.describe(res[0]), res[1]
             if ok:
-                cfg.request("refresh")
+                cfg.request("refresh", "claude")
 
             def ui():
                 self.claude_var.set(("✔ " if ok else "✖ ") + text)

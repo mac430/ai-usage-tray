@@ -6,12 +6,11 @@
 from __future__ import annotations
 
 import json
-import os
 import time
 from pathlib import Path
 from typing import Optional
 
-from .paths import BASE_DIR
+from .paths import BASE_DIR, read_text, write_text
 
 PROVIDER_KEYS = ("claude", "gemini", "codex", "antigravity")    # 「顯示」分頁的開關；Gemini 多帳號見 accounts.py
 PROVIDER_NAMES = {"claude": "Claude", "gemini": "Gemini", "codex": "Codex", "antigravity": "Antigravity"}
@@ -40,14 +39,14 @@ def settings_path() -> Path:
     return BASE_DIR / "settings.json"
 
 
-def _request_path(kind: str) -> Path:
-    return BASE_DIR / f"request-{kind}"
+def _request_path(kind: str, provider: str = "") -> Path:
+    return BASE_DIR / (f"request-{kind}-{provider}" if provider else f"request-{kind}")
 
 
 def _clamp_int(v, lo: int, hi: int, default: int) -> int:
     try:
         v = int(v)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return default
     return max(lo, min(hi, v))
 
@@ -77,15 +76,20 @@ def exists(path: Optional[Path] = None) -> bool:
     return (path or settings_path()).is_file()
 
 
-def load(path: Optional[Path] = None) -> dict:
-    p = path or settings_path()
+def _read(p: Path) -> dict:
+    """檔案存在但讀不到（被佔用、沒權限）就丟 OSError；沒有檔案或內容壞掉則用預設值。"""
     try:
-        raw = json.loads(p.read_text(encoding="utf-8"))
-        if not isinstance(raw, dict):
-            raw = {}
-    except (OSError, ValueError):
-        raw = _migrate_legacy(p.parent)
-    return normalize(raw)
+        raw = json.loads(read_text(p))
+        return normalize(raw if isinstance(raw, dict) else {})
+    except (FileNotFoundError, ValueError):
+        return normalize(_migrate_legacy(p.parent))
+
+
+def load(path: Optional[Path] = None) -> dict:
+    try:
+        return _read(path or settings_path())
+    except OSError:
+        return normalize({})
 
 
 def _migrate_legacy(base: Path) -> dict:
@@ -100,18 +104,14 @@ def _migrate_legacy(base: Path) -> dict:
 
 
 def save(data: dict, path: Optional[Path] = None) -> dict:
-    """寫入（先寫暫存檔再改名，避免圖示讀到寫一半的檔案）。回傳實際存下的值。"""
-    p = path or settings_path()
+    """寫入並回傳實際存下的值。寫不進去丟 OSError。"""
     s = normalize(data)
-    p.parent.mkdir(parents=True, exist_ok=True)
-    tmp = p.with_suffix(".tmp")
-    tmp.write_text(json.dumps(s, ensure_ascii=False, indent=2), encoding="utf-8")
-    os.replace(tmp, p)
+    write_text(path or settings_path(), json.dumps(s, ensure_ascii=False, indent=2))
     return s
 
 
 def update(path: Optional[Path] = None, **changes) -> dict:
-    s = load(path)
+    s = _read(path or settings_path())      # 讀不到就不寫：用預設值蓋過去會弄丟帳號清單
     s.update(changes)
     return save(s, path)
 
@@ -148,9 +148,9 @@ def mtime(path: Path) -> float:
 
 
 # ── 請求檔：設定頁或任一圖示「請所有圖示做某件事」 ─────────────
-def request(kind: str) -> None:
-    """kind：refresh（全部立即更新）或 quit（全部結束）。"""
-    p = _request_path(kind)
+def request(kind: str, provider: str = "") -> None:
+    """kind：refresh（立即更新）或 quit（全部結束）。provider 有給就只請那一家的圖示。"""
+    p = _request_path(kind, provider)
     try:
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text(str(time.time()), encoding="utf-8")
@@ -158,5 +158,5 @@ def request(kind: str) -> None:
         pass
 
 
-def request_time(kind: str) -> float:
-    return mtime(_request_path(kind))
+def request_time(kind: str, provider: str = "") -> float:
+    return mtime(_request_path(kind, provider))
