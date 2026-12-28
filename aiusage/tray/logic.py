@@ -5,6 +5,7 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import Optional
 
+from ..forecast import describe, forecast
 from ..model import ProviderStatus, UsageWindow
 
 LEVEL_OK, LEVEL_WARN, LEVEL_CRIT = "ok", "warn", "crit"
@@ -157,6 +158,48 @@ class AlertTracker:
                 events.append((f"{self.name} 額度剩 {rem:g}%",
                                f"{w.label}已用 {w.used_percent:g}%，{reset_note(w)}"))
             self._last_remaining[w.key] = rem
+        return events
+
+
+FORECAST_MIN_ELAPSED = 0.15      # 週期過了這麼多才預測得準；比總覽上的提示嚴格，免得一開始用得多就跳通知
+FORECAST_MIN_PROJECTED = 110.0   # 重設時預計超過這個 % 才通知；剛好用完的不吵
+
+
+@dataclass
+class ForecastTracker:
+    """照目前速度會提早用完時通知，每個上限在每次重設前最多一次。
+    連續兩次讀到都會提早用完才通知；已經低於剩餘門檻的不重複講（那邊會通知）。
+    notified 記到檔案裡，重新開機後同一期不會再通知一次。"""
+    name: str
+    warn_remaining: float = ALERT_THRESHOLDS[0]
+    notified: dict[str, str] = field(default_factory=dict)      # 上限代號 → 通知過的那一期的重設時間
+    _pending: dict[str, datetime] = field(default_factory=dict)
+
+    def _done(self, w: UsageWindow) -> bool:
+        try:
+            old = datetime.fromisoformat(self.notified[w.key])
+            return abs((w.resets_at - old).total_seconds()) < (w.period_seconds or 0) / 2
+        except (KeyError, ValueError, TypeError):
+            return False
+
+    def update(self, st: ProviderStatus) -> list[tuple[str, str]]:
+        events: list[tuple[str, str]] = []
+        if st.status != "ok":
+            return events
+        for w in st.windows:
+            f = forecast(w, st.fetched_at)
+            if (f is None or f.runs_out_at is None or f.elapsed < FORECAST_MIN_ELAPSED
+                    or f.projected < FORECAST_MIN_PROJECTED or w.remaining_percent <= self.warn_remaining
+                    or self._done(w)):
+                self._pending.pop(w.key, None)
+                continue
+            first = self._pending.setdefault(w.key, st.fetched_at)
+            if first == st.fetched_at:                 # 第一次看到，等下一次讀取確認
+                continue
+            self._pending.pop(w.key)
+            self.notified[w.key] = w.resets_at.isoformat()
+            events.append((f"{self.name} 可能會提早用完",
+                           f"{w.label}已用 {w.used_percent:g}%。{describe(w, f)[0]}，{reset_note(w)}。"))
         return events
 
 

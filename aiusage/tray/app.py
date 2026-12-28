@@ -19,11 +19,11 @@ from typing import Callable, Optional
 
 from ..model import ProviderStatus
 from ..paths import BASE_DIR
-from .. import instances, updater
+from .. import history, instances, updater
 from .. import settings as cfg
 from .. import setup_checks, status_store
 from . import winutil
-from .logic import (AlertTracker, clip, keep_last_ok, menu_lines, next_interval, pick_display, should_hide, tooltip,
+from .logic import (AlertTracker, ForecastTracker, clip, keep_last_ok, menu_lines, next_interval, pick_display, should_hide, tooltip,
                     verify_names)
 from .render import render_icon
 
@@ -54,6 +54,7 @@ class TrayApp:
         self.key, self.name = key, name
         self._name_fn = name_fn           # 名稱跟著設定變（例如 Gemini 帳號改名）
         self._part_alerts: dict[str, AlertTracker] = {}
+        self._forecasts: dict[str, ForecastTracker] = {}
         self._fetch = fetch
         self._open_settings = open_settings
         self._open_overview = open_overview
@@ -75,6 +76,7 @@ class TrayApp:
         self._alerts = AlertTracker(name)
         self._apply_settings(cfg.load())
         self._alerts.thresholds = cfg.thresholds(self.settings)
+        self._forecast_done = status_store.load_notified(key)     # 這一期已經通知過「會提早用完」的
         self._interval = self.base_interval
         self._verify_seen: set[str] = set()      # 已經通知過「需要驗證」的帳號
 
@@ -83,6 +85,7 @@ class TrayApp:
         self.settings = s
         self.show_used = s["show_used"]
         self.notify_on = s["notify"]
+        self.forecast_on = s["notify"] and s["notify_forecast"]
         self.base_interval = s["interval_minutes"] * 60
         if self._name_fn is not None:
             self.name = self._alerts.name = self._name_fn(s)
@@ -171,6 +174,22 @@ class TrayApp:
             out += t.update(p)
         return out
 
+    def _forecast_events(self, st: ProviderStatus) -> list[tuple[str, str]]:
+        """關掉時完全不計算，之後打開才會通知。"""
+        if not self.forecast_on:
+            return []
+        out: list[tuple[str, str]] = []
+        for pname, p in st.parts or [("", st)]:
+            t = self._forecasts.get(pname)
+            if t is None:
+                t = self._forecasts[pname] = ForecastTracker("", notified=self._forecast_done.setdefault(pname, {}))
+            t.name = f"{self.name}（{pname}）" if pname else self.name
+            t.warn_remaining = cfg.thresholds(self.settings)[0]
+            out += t.update(p)
+        if out:
+            status_store.save_notified(self.key, self._forecast_done)
+        return out
+
     # ── 畫面更新 ────────────────────────────────────────────
     def _render(self) -> None:
         with self._render_lock:
@@ -219,6 +238,7 @@ class TrayApp:
                 self._last_ok = None            # 登出了，之後可能換別的帳號登入
             last_ok = self._last_ok
         status_store.save(self.key, st, last_ok)
+        history.record(self.key, st, self.settings["gemini_accounts"])
         self._interval = next_interval(st.status, self.base_interval, self._interval)
         self._render()
         need = verify_names(self.name, st)
@@ -230,6 +250,8 @@ class TrayApp:
         for title, msg in self._alert_events(st):
             if self.notify_on:
                 self._notify(title, msg)
+        for title, msg in self._forecast_events(st):
+            self._notify(title, msg)
 
     def _poll_loop(self) -> None:
         while not self._stop.is_set():

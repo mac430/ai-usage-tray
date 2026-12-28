@@ -23,6 +23,7 @@ class Row:
     pace: str                      # 預測的一句話；要警告時才直接顯示
     pace_warn: bool
     marker: Optional[float]        # 時間標記的位置 0~1
+    projected: Optional[float] = None   # 照目前速度，重設時會到幾 %（可能超過 100）；None＝不預測
 
 
 @dataclass
@@ -47,6 +48,8 @@ def row_tip(r: Row) -> str:
         lines.append(r.pace)
     if r.marker is not None:
         lines.append(f"白線＝這段時間已過 {r.marker * 100:.0f}%")
+    if r.projected is not None and r.projected > r.used:
+        lines.append("淡色刻度＝照目前速度會再用到的部分")
     return "\n".join(lines)
 
 
@@ -65,7 +68,8 @@ def short_left(seconds: float) -> str:
 def make_row(w: UsageWindow, measured_at: Optional[datetime], now: datetime) -> Row:
     if w.resets_at and w.resets_at <= now:      # 讀到之後已經重設過，舊數字不能再拿來預測
         return Row(w.label, w.used_percent, level(w.remaining_percent), "已重設", "已到重設時間，等下次更新", "", False, None)
-    pace, warn = describe(w, forecast(w, measured_at))
+    f = forecast(w, measured_at)
+    pace, warn = describe(w, f)
     if w.resets_at:
         fmt = "%H:%M" if w.resets_at.date() == now.date() else "%m/%d %H:%M"
         seconds = (w.resets_at - now).total_seconds()
@@ -76,7 +80,7 @@ def make_row(w: UsageWindow, measured_at: Optional[datetime], now: datetime) -> 
         reset = f"重設：{w.resets_raw}" if w.resets_raw else "還沒開始計時"
     at_now = forecast(w, now)
     return Row(w.label, w.used_percent, LEVEL_CRIT if warn else level(w.remaining_percent),
-               left, reset, pace, warn, at_now.elapsed if at_now else None)
+               left, reset, pace, warn, at_now.elapsed if at_now else None, f.projected if f else None)
 
 
 def make_section(name: str, cur: ProviderStatus, last_ok: Optional[ProviderStatus], now: datetime) -> Section:
@@ -100,7 +104,7 @@ def make_section(name: str, cur: ProviderStatus, last_ok: Optional[ProviderStatu
             r = make_row(w, shown.fetched_at, now)
             r.label = f"{gname} {_SHORT_LABEL.get(r.label, r.label)}".strip()
             if sec.stale:                                           # 舊數字不能拿來預測
-                r.pace, r.pace_warn, r.marker = "", False, None
+                r.pace, r.pace_warn, r.marker, r.projected = "", False, None, None
             sec.rows.append(r)
     sec.notes = list(shown.notes)
     t = shown.fetched_at
@@ -110,14 +114,14 @@ def make_section(name: str, cur: ProviderStatus, last_ok: Optional[ProviderStatu
     return sec
 
 
-def _gemini_title(name: str) -> str:
+def gemini_title(name: str) -> str:
     return name if name.lower().startswith("gemini") else f"Gemini（{name}）"
 
 
 def build(s: dict, now: Optional[datetime] = None) -> list[Section]:
     """依設定裡開啟的圖示，組出每一區。"""
     now = now or datetime.now().astimezone()
-    names = {icon_key(a["id"]): _gemini_title(a["name"]) for a in s["gemini_accounts"]}
+    names = {icon_key(a["id"]): gemini_title(a["name"]) for a in s["gemini_accounts"]}
     out: list[Section] = []
     for key in cfg.icon_keys(s):
         name = names.get(key) or cfg.PROVIDER_NAMES.get(key, key)
@@ -134,6 +138,6 @@ def build(s: dict, now: Optional[datetime] = None) -> list[Section]:
         old = dict(last_ok.parts) if last_ok else {}
         for pname, p in cur.parts:               # 合併顯示的 Gemini：一個帳號一區
             prev = old.get(pname)
-            out.append(make_section(_gemini_title(pname), p,
+            out.append(make_section(gemini_title(pname), p,
                                     prev if prev and prev.status == "ok" else None, now))
     return out

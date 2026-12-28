@@ -108,7 +108,8 @@ def test_compact_row_and_tip():
     r = overview.make_row(win(60, 3), NOW, NOW)
     assert r.left == "3時0分" and r.pace_warn
     assert overview.row_tip(r).splitlines() == [
-        "5 小時：已用 60%", "3 小時 0 分後重設（17:00）", "照目前速度，約 15:20 用完", "白線＝這段時間已過 40%"]
+        "5 小時：已用 60%", "3 小時 0 分後重設（17:00）", "照目前速度，約 15:20 用完", "白線＝這段時間已過 40%",
+        "淡色刻度＝照目前速度會再用到的部分"]
     assert overview.make_row(win(5, 70, 604800), NOW, NOW).left == "2天22時"
     assert overview.make_row(UsageWindow("session", "5 小時", 0), NOW, NOW).left == "—"
 

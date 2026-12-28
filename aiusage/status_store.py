@@ -39,8 +39,29 @@ def save(key: str, current: ProviderStatus, last_ok: Optional[ProviderStatus]) -
 
 
 def remove(key: str) -> None:
+    for p in (status_path(key), _notified_path(key)):
+        try:
+            p.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+def _notified_path(key: str) -> Path:
+    return BASE_DIR / f"notified-{key}.json"
+
+
+def load_notified(key: str) -> dict[str, dict[str, str]]:
+    """這一期已經通知過「會提早用完」的：{帳號或模型組: {上限代號: 重設時間}}。"""
     try:
-        status_path(key).unlink(missing_ok=True)
+        d = json.loads(read_text(_notified_path(key)))
+        return {str(n): {str(k): str(t) for k, t in v.items()} for n, v in d.items()}
+    except (OSError, ValueError, AttributeError):
+        return {}
+
+
+def save_notified(key: str, data: dict[str, dict[str, str]]) -> None:
+    try:
+        write_text(_notified_path(key), json.dumps(data, ensure_ascii=False))
     except OSError:
         pass
 

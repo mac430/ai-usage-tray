@@ -1,43 +1,50 @@
 """設定頁（tkinter）：帳號登入、圖示顯示、通知、一般設定。舊的設定精靈已併進「帳號」分頁。
 
-改動會馬上存進 settings.json，各圖示 2 秒內套用；勾選顯示某個圖示會立刻把它開起來。
+左邊選分頁、右邊是內容。改動會馬上存進 settings.json，各圖示 2 秒內套用；打開某個圖示會立刻把它開起來。
 第一次使用時自動打開，停在「帳號」分頁。
 """
 from __future__ import annotations
 
-import base64
-import io
 import os
 import queue
 import threading
 import time
 import tkinter as tk
-from tkinter import messagebox, simpledialog, ttk
 
 from . import __version__
 from . import settings as cfg
 from . import setup_checks as sc
 from . import accounts as acc
-from . import status_store, updater
+from . import history, status_store, updater
+from . import theme as th
+from . import widgets as wg
 from .paths import BASE_DIR
+from .theme import BG, DIM, EDGE, FAINT, FG, LINE, PANEL
 from .tray import winutil
-from .tray.render import STYLES, render_icon
+from .tray.render import BRAND, STYLES, render_icon
 
 WINDOW_TITLE = "AI 用量 設定"
-PAD = {"padx": 12, "pady": 6}
-WRAP = 480
+WIDTH, HEIGHT, SIDE = 680, 596, 148
+GAP = 24                                  # 內容區左右留白
+INNER = WIDTH - SIDE - 2 * GAP            # 內容寬度
+PAGES = ("帳號", "顯示", "通知", "一般")
 
 
 class SettingsWindow(tk.Tk):
     def __init__(self, first_run: bool = False) -> None:
         super().__init__()
+        self.withdraw()
         self.title(WINDOW_TITLE)
+        self.configure(bg=BG)
         self.resizable(False, False)
+        self.look = th.Look(self)
+        self.px = self.look.px
         self.first_run = first_run
         self._q: "queue.Queue[tuple]" = queue.Queue()
         self._login_proc = None
         self._removing: set[str] = set()             # 正在背景刪除登入資料的帳號 id
         self._gemini_status: dict[str, str] = {}     # 帳號 id → 最近一次檢查結果
+        self._gemini_sel = acc.DEFAULT_ID            # 「帳號」分頁選到的 Gemini 帳號
         self._loading = True
         self.s = cfg.load()
         if first_run:
@@ -50,241 +57,372 @@ class SettingsWindow(tk.Tk):
                 winutil.create_desktop_shortcut()
         self._build()
         self._loading = False
+        self._place()
         self.after(150, self._pump)
         self.protocol("WM_DELETE_WINDOW", self._on_close)
+        self.bind("<Escape>", lambda e: e.widget.winfo_toplevel() is self and self._on_close())
         self.after(300, self.check_codex)
         self.after(300, self.check_antigravity)
         self.after(300, self.check_claude)
         self._show_gemini_status()
 
-    # ── 畫面 ───────────────────────────────────────────────
+    # ── 視窗與分頁 ─────────────────────────────────────────
     def _build(self) -> None:
-        if self.first_run:
-            ttk.Label(self, text="第一次使用：請先在「帳號」分頁登入 Claude、Gemini、Codex（Antigravity 不用），登入成功的平台會自動出現圖示。",
-                      foreground="#0b57d0", wraplength=WRAP).pack(anchor="w", **PAD)
-        nb = ttk.Notebook(self)
-        nb.pack(fill="both", expand=True, padx=8, pady=8)
-        for title, build in (("帳號", self._tab_accounts), ("顯示", self._tab_display),
-                             ("通知", self._tab_notify), ("一般", self._tab_general)):
-            f = ttk.Frame(nb)
+        px, look = self.px, self.look
+        side = tk.Frame(self, bg=PANEL, width=px(SIDE))
+        side.pack(side="left", fill="y")
+        side.pack_propagate(False)
+        mark = tk.Canvas(side, bg=PANEL, highlightthickness=0, width=px(SIDE), height=px(66))
+        mark.pack()
+        for i, (h, brand) in enumerate(zip((9, 15, 12, 18), BRAND.values())):     # 四家的代表色刻度
+            x = px(18) + i * px(6)
+            mark.create_rectangle(x, px(38) - px(h), x + px(3), px(38), fill=brand, width=0)
+        mark.create_text(px(48), px(39), text="AI 用量", font=look.head, fill=FG, anchor="sw")
+        self._nav: list[tuple[tk.Frame, tk.Label]] = []
+        for i, name in enumerate(PAGES):
+            row = tk.Frame(side, bg=PANEL)
+            row.pack(fill="x")
+            tick = tk.Frame(row, bg=PANEL, width=px(3))
+            tick.pack(side="left", fill="y")
+            b = tk.Button(row, text=name, font=look.text, bg=PANEL, fg=DIM, anchor="w", relief="flat", bd=0,
+                          padx=px(15), pady=px(7), cursor="hand2", activebackground=th.RAISED, activeforeground=FG,
+                          highlightthickness=0, command=lambda i=i: self.go(i))
+            b.pack(side="left", fill="x", expand=True)
+            self._nav.append((tick, b))
+        tk.Label(side, text=f"v{__version__}", font=look.num_small, bg=PANEL, fg=FAINT).pack(
+            side="bottom", anchor="w", padx=px(18), pady=(0, px(14)))
+        tk.Label(side, text="改了就自動儲存", font=look.small, bg=PANEL, fg=DIM).pack(
+            side="bottom", anchor="w", padx=px(18), pady=(0, px(2)))
+
+        self.view = tk.Canvas(self, bg=BG, highlightthickness=0, width=px(WIDTH - SIDE), height=px(HEIGHT))
+        self.view.pack(side="left", fill="both", expand=True)
+        self.thumb = tk.Frame(self.view, bg=EDGE, width=px(3))         # 內容比視窗高時的捲動位置
+        self.view.configure(yscrollcommand=self._on_scrolled)
+        self.bind_all("<MouseWheel>", self._on_wheel)
+        self._pages: list[tuple[int, tk.Frame]] = []
+        for name, build in zip(PAGES, (self._tab_accounts, self._tab_display, self._tab_notify, self._tab_general)):
+            f = tk.Frame(self.view, bg=BG)
+            tk.Label(f, text=name, font=look.title, bg=BG, fg=FG).pack(anchor="w", pady=(px(18), px(2)))
             build(f)
-            nb.add(f, text=f"  {title}  ")
-        if not self.first_run and updater.available_version():
-            nb.select(3)                     # 有新版本：直接停在「一般」分頁的更新區
-        bottom = ttk.Frame(self)
-        bottom.pack(fill="x", **PAD)
-        ttk.Label(bottom, text="設定會自動儲存", foreground="#666").pack(side="left")
-        ttk.Button(bottom, text="關閉", command=self._on_close).pack(side="right")
+            tk.Frame(f, bg=BG, height=px(16)).pack()
+            item = self.view.create_window(px(GAP), 0, window=f, anchor="nw", width=px(INNER), state="hidden")
+            f.bind("<Configure>", lambda _e: self._resize_page())
+            self._pages.append((item, f))
+        self._page = -1
+        self.go(3 if not self.first_run and updater.available_version() else 0)     # 有新版本：直接到更新區
 
-    def _tab_accounts(self, f: ttk.Frame) -> None:
-        nb = ttk.Notebook(f)                 # 每個平台一個小分頁，視窗才不會高過筆電螢幕
-        nb.pack(fill="both", expand=True, **PAD)
-        k, g, c, a = (ttk.Frame(nb) for _ in range(4))
-        for frame, name in ((k, "Claude"), (g, "Gemini"), (c, "Codex"), (a, "Antigravity")):
-            nb.add(frame, text=f"  {name}  ")
+    def _place(self) -> None:
+        """螢幕不夠高就縮短視窗，內容用滾輪捲。第一次出現時放在螢幕中間。"""
+        l, t, r, b = th.work_area(self)
+        h = min(self.px(HEIGHT), b - t - self.px(40))
+        self.view.configure(height=h)
+        self.update_idletasks()
+        self.geometry(f"+{l + max(0, (r - l - self.px(WIDTH)) // 2)}+{t + max(0, (b - t - h - self.px(40)) // 2)}")
+        th.dark_titlebar(self)
+        self.deiconify()
+        self.lift()
+        self.focus_force()
 
-        ttk.Label(k, justify="left", wraplength=WRAP, text=(
-            "使用這台電腦上 Claude Code 的登入資料，用量是整個帳號的（包含網頁版和 App）。\n"
-            "還沒登入：安裝 Claude Code 後在 PowerShell 執行登入指令，再按「檢查 Claude」。")
-        ).pack(anchor="w", padx=10, pady=4)
-        row = ttk.Frame(k); row.pack(fill="x", padx=10, pady=4)
-        self.btn_ccheck = ttk.Button(row, text="檢查 Claude", command=self.check_claude)
-        self.btn_ccheck.pack(side="left")
-        ttk.Button(row, text="複製安裝指令",
-                   command=lambda: self._copy(sc.CLAUDE_INSTALL_CMD, self.claude_var)).pack(side="left", padx=8)
-        ttk.Button(row, text="複製登入指令",
-                   command=lambda: self._copy(sc.CLAUDE_LOGIN_CMD, self.claude_var)).pack(side="left")
-        self.var_crefresh = tk.BooleanVar(value=self.s["claude_auto_refresh"])
-        self.var_crefresh.trace_add("write", lambda *_a: self._save(claude_auto_refresh=self.var_crefresh.get()))
-        ttk.Checkbutton(k, variable=self.var_crefresh, text=(
-            "登入過期時自動更新（執行 claude update，會順便把 Claude Code 更新到新版）")).pack(anchor="w", padx=10)
-        self.claude_var = tk.StringVar(value="● 尚未檢查")
-        ttk.Label(k, textvariable=self.claude_var, wraplength=WRAP, justify="left").pack(anchor="w", padx=10, pady=(0, 8))
-        self.old_tool_var = tk.StringVar()
-        self.old_tool_label = ttk.Label(k, textvariable=self.old_tool_var, foreground="#b45309",
-                                        wraplength=WRAP, justify="left")
+    def go(self, page: int, provider: int = -1) -> None:
+        """切換分頁；provider 有給就順便切到「帳號」裡的那一家。"""
+        if page != self._page:
+            for i, (item, _f) in enumerate(self._pages):
+                self.view.itemconfigure(item, state="normal" if i == page else "hidden")
+            for i, (tick, b) in enumerate(self._nav):
+                on = i == page
+                tick.configure(bg=FG if on else PANEL)
+                b.configure(fg=FG if on else DIM, bg=th.RAISED if on else PANEL)
+            self._page = page
+            self.view.yview_moveto(0)
+            self._resize_page()
+        if provider >= 0:
+            self._pick_provider(provider)
 
-        ttk.Label(g, foreground="#b45309", wraplength=WRAP, justify="left", text=(
-            "⚠ 學校、公司（Google Workspace）帳號沒有 Gemini 用量頁，無法顯示。"
-            "請登入有 Gemini 方案（例如 Plus）的個人 Google 帳號。")).pack(anchor="w", padx=10, pady=(6, 2))
-        row = ttk.Frame(g); row.pack(fill="x", padx=10, pady=4)
-        ttk.Label(row, text="帳號：").pack(side="left")
-        self.var_gacc = tk.StringVar()
-        self.cb_gacc = ttk.Combobox(row, width=18, state="readonly", textvariable=self.var_gacc)
-        self.cb_gacc.pack(side="left")
-        self.cb_gacc.bind("<<ComboboxSelected>>", lambda _e: self._show_gemini_status())
-        ttk.Button(row, text="新增帳號", command=self.gemini_add).pack(side="left", padx=(8, 0))
-        ttk.Button(row, text="改名", command=self.gemini_rename).pack(side="left", padx=4)
-        self.btn_gremove = ttk.Button(row, text="移除", command=self.gemini_remove)
-        self.btn_gremove.pack(side="left")
-        ttk.Label(g, justify="left", wraplength=WRAP, text=(
-            "1. 選好帳號，按「開啟登入視窗」，在跳出的 Chrome 登入 Google（問要不要登入 Chrome 時選不要）。\n"
-            "2. 看到「用量限制」頁面後關閉那個視窗，回來按「檢查登入」。")).pack(anchor="w", padx=10, pady=4)
-        row = ttk.Frame(g); row.pack(fill="x", padx=10, pady=4)
-        ttk.Button(row, text="開啟登入視窗", command=self.open_gemini_login).pack(side="left")
-        self.btn_gcheck = ttk.Button(row, text="檢查登入", command=self.check_gemini)
-        self.btn_gcheck.pack(side="left", padx=8)
-        self.btn_glogout = ttk.Button(row, text="登出", command=self.gemini_logout)
-        self.btn_glogout.pack(side="left")
-        self.gemini_var = tk.StringVar(value="● 尚未檢查")
-        ttk.Label(g, textvariable=self.gemini_var, wraplength=WRAP, justify="left").pack(anchor="w", padx=10, pady=(0, 8))
+    def _resize_page(self) -> None:
+        if self._page >= 0:
+            h = self._pages[self._page][1].winfo_reqheight()
+            self.view.configure(scrollregion=(0, 0, self.px(WIDTH - SIDE), max(h, int(self.view["height"]))))
+
+    def _on_scrolled(self, a: str, b: str) -> None:
+        a, b = float(a), float(b)
+        if b - a >= 0.999:
+            self.thumb.place_forget()
+        else:
+            self.thumb.place(relx=1.0, x=-self.px(5), rely=a, relheight=b - a)
+
+    def _on_wheel(self, e) -> None:
+        a, b = self.view.yview()
+        if b - a < 0.999 and e.widget.winfo_toplevel() is self:
+            self.view.yview_scroll(-2 if e.delta > 0 else 2, "units")
+
+    # ── 排版小工具 ─────────────────────────────────────────
+    def _section(self, f: tk.Frame, title: str) -> tk.Frame:
+        """小標題＋分隔線，回傳放內容的框。"""
+        px = self.px
+        row = tk.Frame(f, bg=BG)
+        row.pack(fill="x", pady=(px(12), px(4)))
+        tk.Label(row, text=title, font=self.look.small, bg=BG, fg=DIM).pack(side="left")
+        wg.hairline(row).pack(side="left", fill="x", expand=True, padx=(px(10), 0))
+        box = tk.Frame(f, bg=BG)
+        box.pack(fill="x")
+        return box
+
+    def _para(self, f: tk.Frame, text: str, color: str = DIM, font=None, pady: int = 4) -> tk.Label:
+        lb = tk.Label(f, text=text, font=font or self.look.small, bg=f["bg"], fg=color, justify="left", anchor="w",
+                      wraplength=self.px(INNER - 4))
+        lb.pack(fill="x", pady=self.px(pady))
+        return lb
+
+    def _row(self, f: tk.Frame, pady: int = 5) -> tk.Frame:
+        row = tk.Frame(f, bg=BG)
+        row.pack(fill="x", pady=self.px(pady))
+        return row
+
+    def _btn(self, row: tk.Frame, text: str, cmd, main: bool = False) -> tk.Button:
+        """main：這一區最主要的動作，用白底。"""
+        b = th.button(row, self.look, text, cmd, **({"bg": FG, "fg": BG} if main else {}))
+        b.pack(side="left", padx=(0, self.px(8)))
+        return b
+
+    def _switch(self, f: tk.Frame, text: str, value: bool, cmd) -> tk.BooleanVar:
+        v = tk.BooleanVar(self, value=value)
+        w = wg.Switch(f, self.look, text, v, self.px(INNER - 60))
+        w.pack(fill="x")
+        v.widget = w                                  # type: ignore[attr-defined]
+        v.trace_add("write", lambda *_a: cmd(v.get()))
+        return v
+
+    # ── 帳號 ───────────────────────────────────────────────
+    def _tab_accounts(self, f: tk.Frame) -> None:
+        px, look = self.px, self.look
+        if self.first_run:
+            wg.StatusBox(f, look, "★ 第一次使用：在這裡登入 Claude、Gemini、Codex（Antigravity 不用登入），"
+                                  "登入成功的平台會自動出現圖示。", px(INNER - 40)).pack(fill="x", pady=(px(8), 0))
+        tabs = tk.Frame(f, bg=BG)
+        tabs.pack(fill="x", pady=(px(10), px(6)))
+        self._ptabs: list[tuple[tk.Frame, tk.Button, tk.Label]] = []
+        self._ppages: list[tk.Frame] = []
+        body = tk.Frame(f, bg=BG)
+        body.pack(fill="x")
+        for i, key in enumerate(cfg.PROVIDER_KEYS):
+            tabs.columnconfigure(i, weight=1, uniform="p")
+            cell = tk.Frame(tabs, bg=BG)
+            cell.grid(row=0, column=i, sticky="ew", padx=(0, 0 if i == 3 else px(6)))
+            line = tk.Frame(cell, bg=LINE, height=px(3))
+            line.pack(fill="x")
+            inner = tk.Frame(cell, bg=BG)
+            inner.pack(fill="x")
+            dot = tk.Label(inner, text="●", font=look.small, bg=BG, fg=EDGE, cursor="hand2")
+            dot.pack(side="left", padx=(px(8), 0))
+            b = tk.Button(inner, text=cfg.PROVIDER_NAMES[key], font=look.text, bg=BG, fg=DIM, relief="flat", bd=0,
+                          anchor="w", padx=px(4), pady=px(6), cursor="hand2", activebackground=PANEL, activeforeground=FG,
+                          highlightthickness=0, command=lambda i=i: self._pick_provider(i))
+            b.pack(side="left", fill="x", expand=True)
+            dot.bind("<Button-1>", lambda _e, i=i: self._pick_provider(i))
+            self._ptabs.append((line, b, dot))
+            self._ppages.append(tk.Frame(body, bg=BG))
+        k, g, c, a = self._ppages
+
+        self._para(k, "用這台電腦上 Claude Code 的登入資料，網頁版和 App 的用量也算在內。", FG, look.text)
+        self._para(k, "還沒登入：裝好 Claude Code，在 PowerShell 執行登入指令，再回來檢查。")
+        row = self._row(k)
+        self.btn_ccheck = self._btn(row, "檢查 Claude", self.check_claude, True)
+        self._btn(row, "複製安裝指令", lambda: self._copy(sc.CLAUDE_INSTALL_CMD, self.claude_var))
+        self._btn(row, "複製登入指令", lambda: self._copy(sc.CLAUDE_LOGIN_CMD, self.claude_var))
+        self.claude_var = self._status(k, 0)
+        self.old_tool = wg.StatusBox(k, look, "⚠ 舊的 Usage Monitor for Claude 還在執行。兩個程式一起查用量，容易被暫時限制，"
+                                              "請關掉它，並取消它的開機自動啟動。", px(INNER - 40))
+        self.var_crefresh = self._switch(
+            k, "登入過期時自動更新（執行 claude update，會順便把 Claude Code 更新到新版）",
+            self.s["claude_auto_refresh"], lambda v: self._save(claude_auto_refresh=v))
+
+        self.acc_box = tk.Frame(g, bg=BG)
+        self.acc_box.pack(fill="x", pady=(px(2), 0))
+        row = self._row(g)
+        self._btn(row, "新增帳號", self.gemini_add)
+        self._btn(row, "改名", self.gemini_rename)
+        self.btn_gremove = self._btn(row, "移除", self.gemini_remove)
+        self._para(g, "1. 選好帳號，按「開啟登入視窗」，在跳出的 Chrome 登入 Google（問要不要登入 Chrome 時選不要）。\n"
+                      "2. 看到「用量限制」頁面後關閉那個視窗，回來按「檢查登入」。")
+        row = self._row(g)
+        self._btn(row, "開啟登入視窗", self.open_gemini_login, True)
+        self.btn_gcheck = self._btn(row, "檢查登入", self.check_gemini)
+        self.btn_glogout = self._btn(row, "登出", self.gemini_logout)
+        self.gemini_var = self._status(g, 1)
+        self._para(g, "學校、公司（Google Workspace）帳號沒有 Gemini 用量頁，無法顯示。"
+                      "請登入有 Gemini 方案（例如 Plus）的個人 Google 帳號。", th.WARN)
         self._refresh_gemini_accounts()
 
-        ttk.Label(a, justify="left", wraplength=WRAP, text=(
-            "不用另外登入：直接問這台電腦上正在執行的 Antigravity，不會連到別的地方。\n"
-            "Antigravity 要開著才讀得到。沒開的時候圖示會隱藏，總覽顯示上次的數字並標上紅色 ✕。")
-        ).pack(anchor="w", padx=10, pady=4)
-        row = ttk.Frame(a); row.pack(fill="x", padx=10, pady=4)
-        ttk.Button(row, text="檢查 Antigravity", command=self.check_antigravity).pack(side="left")
-        self.agy_var = tk.StringVar(value="● 尚未檢查")
-        ttk.Label(a, textvariable=self.agy_var, wraplength=WRAP, justify="left").pack(anchor="w", padx=10, pady=(0, 8))
+        self._para(c, "用 Codex 的登入資料（CLI、VS Code 擴充或桌面版登入過即可）。", FG, look.text)
+        self._para(c, "還沒登入：裝好 Codex CLI，在終端機執行登入指令，再回來檢查。")
+        row = self._row(c)
+        self._btn(row, "檢查 Codex", self.check_codex, True)
+        self._btn(row, "複製安裝指令", lambda: self._copy(sc.CODEX_INSTALL_CMD))
+        self._btn(row, "複製登入指令", lambda: self._copy(sc.CODEX_LOGIN_CMD))
+        self.codex_var = self._status(c, 2)
 
-        ttk.Label(c, justify="left", wraplength=WRAP, text=(
-            "使用 Codex 的登入資料（CLI、VS Code 擴充或桌面版登入過即可）。\n"
-            "還沒登入：安裝 Codex CLI 後在終端機執行登入指令，再按「檢查 Codex」。")).pack(anchor="w", padx=10, pady=4)
-        row = ttk.Frame(c); row.pack(fill="x", padx=10, pady=4)
-        ttk.Button(row, text="檢查 Codex", command=self.check_codex).pack(side="left")
-        ttk.Button(row, text="複製安裝指令", command=lambda: self._copy(sc.CODEX_INSTALL_CMD)).pack(side="left", padx=8)
-        ttk.Button(row, text="複製登入指令", command=lambda: self._copy(sc.CODEX_LOGIN_CMD)).pack(side="left")
-        self.codex_var = tk.StringVar(value="● 尚未檢查")
-        ttk.Label(c, textvariable=self.codex_var, wraplength=WRAP, justify="left").pack(anchor="w", padx=10, pady=(0, 8))
+        self._para(a, "不用另外登入：直接問這台電腦上正在執行的 Antigravity，不會連到別的地方。", FG, look.text)
+        self._para(a, "Antigravity 要開著才讀得到。沒開的時候圖示會隱藏，總覽顯示上次的數字並標上紅色 ✕。")
+        self._btn(self._row(a), "檢查 Antigravity", self.check_antigravity, True)
+        self.agy_var = self._status(a, 3)
+        self._pick_provider(0)
 
-    def _tab_display(self, f: ttk.Frame) -> None:
-        box = ttk.LabelFrame(f, text=" 要顯示哪些圖示 ")
-        box.pack(fill="x", **PAD)
+    def _status(self, f: tk.Frame, provider: int) -> wg.StatusBox:
+        """檢查結果；顏色同步到上面那一家的小圓點。"""
+        dot = self._ptabs[provider][2]
+        box = wg.StatusBox(f, self.look, "● 尚未檢查", self.px(INNER - 40), lambda c: dot.configure(fg=c))
+        box.pack(fill="x", pady=(self.px(6), self.px(8)))
+        return box
+
+    def _pick_provider(self, n: int) -> None:
+        for i, (key, (line, b, dot), page) in enumerate(zip(cfg.PROVIDER_KEYS, self._ptabs, self._ppages)):
+            on = i == n
+            line.configure(bg=BRAND[key] if on else LINE)
+            b.configure(fg=FG if on else DIM)
+            page.pack(fill="x") if on else page.pack_forget()
+
+    # ── 顯示 ───────────────────────────────────────────────
+    def _tab_display(self, f: tk.Frame) -> None:
+        px, look = self.px, self.look
+        box = self._section(f, "要顯示哪些圖示")
         self.var_show = {}
-        row = ttk.Frame(box); row.pack(anchor="w", padx=10, pady=3)
-        for key in cfg.PROVIDER_KEYS:
-            v = tk.BooleanVar(value=cfg.enabled(self.s, key))
-            v.trace_add("write", lambda *_a, k=key: self._on_toggle_icon(k))
-            ttk.Checkbutton(row, text=cfg.PROVIDER_NAMES[key], variable=v).pack(side="left", padx=(0, 16))
-            self.var_show[key] = v
-        ttk.Label(box, foreground="#666", wraplength=WRAP, justify="left", text=(
-            "沒登入的平台會自動隱藏，登入後才出現。\n"
-            "每個圖示可以各自拖到工作列或收進 ^ 裡。")).pack(anchor="w", padx=10, pady=(2, 8))
+        for i, key in enumerate(cfg.PROVIDER_KEYS):
+            box.columnconfigure(i % 2, weight=1, uniform="s")
+            cell = tk.Frame(box, bg=BG)
+            cell.grid(row=i // 2, column=i % 2, sticky="ew", padx=(0, px(14)) if i % 2 == 0 else (px(14), 0))
+            self.var_show[key] = self._switch(cell, cfg.PROVIDER_NAMES[key], cfg.enabled(self.s, key),
+                                              lambda on, k=key: self._on_toggle_icon(k))
+        self._para(f, "沒登入的平台會自動隱藏，登入後才出現。每個圖示可以各自拖到工作列或收進 ^ 裡。")
 
-        box = ttk.LabelFrame(f, text=" Gemini 有多個帳號時 ")
-        box.pack(fill="x", **PAD)
-        self.var_gdisp = tk.StringVar(value=self.s["gemini_display"])
-        self.var_gdisp.trace_add("write", lambda *_a: self._on_gemini_display())
-        ttk.Radiobutton(box, text="每個帳號一個圖示（滑鼠移上去會顯示帳號名稱）", value="separate",
-                        variable=self.var_gdisp).pack(anchor="w", padx=10, pady=3)
-        ttk.Radiobutton(box, text="合併成一個圖示（數字顯示最緊的帳號，滑鼠移上去列出全部）", value="combined",
-                        variable=self.var_gdisp).pack(anchor="w", padx=10, pady=(3, 8))
-
-        box = ttk.LabelFrame(f, text=" 圖示上的數字 ")
-        box.pack(fill="x", **PAD)
-        self.var_used = tk.BooleanVar(value=self.s["show_used"])
-        self.var_used.trace_add("write", lambda *_a: (self._save(show_used=self.var_used.get()), self._draw_previews()))
-        row = ttk.Frame(box); row.pack(anchor="w", padx=10, pady=(3, 8))
-        for text, value in (("已使用 %", True), ("剩餘 %", False)):
-            ttk.Radiobutton(row, text=text, value=value, variable=self.var_used).pack(side="left", padx=(0, 16))
-
-        box = ttk.LabelFrame(f, text=" 圖示樣式 ")
-        box.pack(fill="x", **PAD)
-        self.var_style = tk.StringVar(value=self.s["icon_style"])
-        self.var_style.trace_add("write", lambda *_a: self._save(icon_style=self.var_style.get()))
-        grid = ttk.Frame(box); grid.pack(fill="x", padx=10, pady=3)
+        box = self._section(f, "圖示樣式")
+        self.var_style = tk.StringVar(self, value=self.s["icon_style"])
+        self.var_style.trace_add("write", lambda *_a: (self._save(icon_style=self.var_style.get()), self._mark_style()))
         self.style_previews: dict[str, tk.Label] = {}
+        self._style_cells: dict[str, tuple[tk.Frame, tk.Label]] = {}
         for i, (style, name) in enumerate(STYLES.items()):
-            cell = ttk.Frame(grid)
-            cell.grid(row=i // 3, column=i % 3, sticky="w", padx=(0, 14), pady=3)
-            pic = tk.Label(cell, cursor="hand2")
-            pic.pack(anchor="w")
-            pic.bind("<Button-1>", lambda _e, v=style: self.var_style.set(v))
+            box.columnconfigure(i % 3, weight=1, uniform="t")
+            edge = tk.Frame(box, bg=LINE, cursor="hand2", takefocus=True, highlightthickness=1, highlightbackground=BG,
+                            highlightcolor=DIM)
+            edge.grid(row=i // 3, column=i % 3, sticky="ew", padx=px(3), pady=px(3))
+            cell = tk.Frame(edge, bg=PANEL)
+            cell.pack(fill="both", expand=True, padx=1, pady=1)
+            pic = tk.Label(cell, bg=PANEL, bd=0)
+            pic.pack(pady=(px(8), px(3)))
+            text = tk.Label(cell, text=name, font=look.small, bg=PANEL, fg=DIM)
+            text.pack(pady=(0, px(5)))
+            for w in (edge, cell, pic, text):
+                w.bind("<Button-1>", lambda _e, v=style: self.var_style.set(v))
+            for key in ("<space>", "<Return>"):
+                edge.bind(key, lambda _e, v=style: self.var_style.set(v))
             self.style_previews[style] = pic
-            ttk.Radiobutton(cell, text=name, value=style, variable=self.var_style).pack(anchor="w")
-        ttk.Label(box, foreground="#666", wraplength=WRAP, justify="left", text=(
-            "預覽由左到右：Claude、Gemini、Codex、快用完時。\n"
-            "純數字、色塊、圓環、電池只顯示目前用量；每週快用完時一樣會變色。")).pack(anchor="w", padx=10, pady=(2, 8))
+            self._style_cells[style] = (edge, text)
+        self._mark_style()
+        row = self._row(f, 6)
+        tk.Label(row, text="圖示上的數字", font=look.text, bg=BG, fg=FG).pack(side="left")
+        self.seg_used = wg.Segmented(row, look, [("已使用 %", True), ("剩餘 %", False)], self.s["show_used"],
+                                     lambda v: (self._save(show_used=v), self._draw_previews()))
+        self.seg_used.pack(side="right")
+        self._para(f, "預覽由左到右：Claude、Gemini、Codex、快用完時。純數字、色塊、圓環、電池只顯示目前用量；"
+                      "每週快用完時一樣會變色。", pady=2)
         self._draw_previews()
+
+        box = self._section(f, "Gemini 有多個帳號時")
+        self.var_gdisp = tk.StringVar(self, value=self.s["gemini_display"])
+        self.var_gdisp.trace_add("write", lambda *_a: self._on_gemini_display())
+        for text, v in (("每個帳號一個圖示", "separate"), ("合併成一個圖示（顯示用得最多的帳號，滑鼠移上去列出全部）", "combined")):
+            wg.Radio(box, look, text, self.var_gdisp, v, px(INNER - 40)).pack(fill="x")
+
+    def _mark_style(self) -> None:
+        for style, (edge, text) in self._style_cells.items():
+            on = style == self.var_style.get()
+            edge.configure(bg=FG if on else LINE)
+            text.configure(fg=FG if on else DIM)
 
     def _draw_previews(self) -> None:
         """每種樣式畫四個範例，左半亮底、右半暗底，看得出在不同桌布上的樣子。"""
         from PIL import Image
-        px = max(24, round(24 * self.winfo_fpixels("1i") / 96))       # 工作列圖示的實際大小
+        px = max(24, self.px(24))                                    # 工作列圖示的實際大小
         samples = [("claude", 72, 95), ("gemini", 88, 60), ("codex", 76, None), ("claude", 8, 59)]
         for style, label in self.style_previews.items():
-            strip = Image.new("RGB", ((px + 8) * 4, px + 12), "#e3dcf2")
-            strip.paste("#1f2029", ((px + 8) * 2, 0, strip.width, strip.height))
+            strip = Image.new("RGB", ((px + 6) * 4, px + 10), "#d9dde3")
+            strip.paste("#1f2029", ((px + 6) * 2, 0, strip.width, strip.height))
             for i, (provider, s, w) in enumerate(samples):
                 icon = render_icon(s, w, provider=provider, style=style,
-                                   show_used=self.var_used.get()).resize((px, px), Image.LANCZOS)
-                strip.paste(icon, (i * (px + 8) + 4, 6), icon)
-            buf = io.BytesIO()
-            strip.save(buf, "PNG")
-            img = tk.PhotoImage(master=self, data=base64.b64encode(buf.getvalue()))
-            label.configure(image=img)
-            label.image = img                 # 不留參考的話圖會被回收
+                                   show_used=self.seg_used.value).resize((px, px), Image.LANCZOS)
+                strip.paste(icon, (i * (px + 6) + 3, 5), icon)
+            label.image = wg.photo(self, strip)                      # 不留參考的話圖會被回收
+            label.configure(image=label.image)
 
-    def _tab_notify(self, f: ttk.Frame) -> None:
-        box = ttk.LabelFrame(f, text=" 額度快用完時通知 ")
-        box.pack(fill="x", **PAD)
-        self.var_notify = tk.BooleanVar(value=self.s["notify"])
-        self.var_notify.trace_add("write", lambda *_a: self._save(notify=self.var_notify.get()))
-        ttk.Checkbutton(box, text="開啟通知", variable=self.var_notify).pack(anchor="w", padx=10, pady=3)
-        self.var_warn = tk.IntVar(value=self.s["alert_warn"])
-        self.var_crit = tk.IntVar(value=self.s["alert_crit"])
-        for label, var in (("剩餘低於（%）時第一次提醒：", self.var_warn),
-                           ("剩餘低於（%）時再提醒一次：", self.var_crit)):
-            row = ttk.Frame(box); row.pack(fill="x", padx=10, pady=3)
-            ttk.Label(row, text=label, width=26).pack(side="left")
-            sp = ttk.Spinbox(row, from_=0, to=99, width=5, textvariable=var, command=self._save_thresholds)
-            sp.pack(side="left")
-            sp.bind("<FocusOut>", lambda _e: self._save_thresholds())
-            sp.bind("<Return>", lambda _e: self._save_thresholds())
-        ttk.Label(box, foreground="#666", wraplength=WRAP, text="每個門檻在每次額度重設前只通知一次。").pack(anchor="w", padx=10, pady=(2, 8))
+    # ── 通知 ───────────────────────────────────────────────
+    def _tab_notify(self, f: tk.Frame) -> None:
+        self._para(f, "Windows 通知，由各平台的圖示發出。")
+        self.var_notify = self._switch(self._section(f, "總開關"), "開啟通知", self.s["notify"], self._on_notify)
 
-    def _tab_general(self, f: ttk.Frame) -> None:
-        box = ttk.LabelFrame(f, text=" 更新 ")
-        box.pack(fill="x", **PAD)
-        row = ttk.Frame(box); row.pack(fill="x", padx=10, pady=6)
-        ttk.Label(row, text="每隔").pack(side="left")
-        self.var_interval = tk.StringVar(value=str(self.s["interval_minutes"]))
-        cb = ttk.Combobox(row, width=4, state="readonly", textvariable=self.var_interval,
-                          values=[str(m) for m in cfg.INTERVAL_CHOICES])
-        cb.pack(side="left", padx=6)
-        cb.bind("<<ComboboxSelected>>", lambda _e: self._save(interval_minutes=int(self.var_interval.get())))
-        ttk.Label(row, text="分鐘自動更新（所有平台共用）").pack(side="left")
-        ttk.Button(box, text="立即更新全部", command=lambda: cfg.request("refresh")).pack(anchor="w", padx=10, pady=(0, 8))
+        box = self._section(f, "剩餘額度低於門檻")
+        self.var_warn = tk.StringVar(self, value=str(self.s["alert_warn"]))
+        self.var_crit = tk.StringVar(self, value=str(self.s["alert_crit"]))
+        for label, var in (("剩餘低於多少 % 時第一次提醒", self.var_warn), ("剩餘低於多少 % 時再提醒一次", self.var_crit)):
+            row = self._row(box)
+            tk.Label(row, text=label, font=self.look.text, bg=BG, fg=FG).pack(side="left")
+            wg.Stepper(row, self.look, var, self._save_thresholds).pack(side="right", padx=self.px(4))
+        self._para(box, "每個門檻在每次額度重設前只通知一次。")
 
-        box = ttk.LabelFrame(f, text=" 啟動 ")
-        box.pack(fill="x", **PAD)
-        self.var_autostart = tk.BooleanVar(value=winutil.autostart_enabled("all"))
-        self.var_autostart.trace_add("write", lambda *_a: self._on_autostart())
-        ttk.Checkbutton(box, text="開機自動啟動", variable=self.var_autostart,
-                        state="normal" if winutil.is_windows() else "disabled").pack(anchor="w", padx=10, pady=3)
-        row = ttk.Frame(box); row.pack(fill="x", padx=10, pady=(3, 8))
-        ttk.Button(row, text="建立桌面捷徑", command=self._make_shortcut).pack(side="left")
-        ttk.Button(row, text="開啟記錄資料夾", command=self._open_logs).pack(side="left", padx=8)
+        box = self._section(f, "用得太快")
+        self.var_forecast = self._switch(box, "照目前速度會提早用完時通知", self.s["notify_forecast"],
+                                         lambda v: self._save(notify_forecast=v))
+        self._para(box, "每個上限在每次重設前最多通知一次。剛重設、資料還少的時候不會通知；"
+                        "已經低於上面的門檻時也不再重複講。")
+        self.var_forecast.widget.set_enabled(self.s["notify"])
 
-        box = ttk.LabelFrame(f, text=f" 版本（目前 v{__version__}） ")
-        box.pack(fill="x", **PAD)
-        self.var_autoupd = tk.BooleanVar(value=self.s["auto_update_check"])
-        self.var_autoupd.trace_add("write", lambda *_a: self._save(auto_update_check=self.var_autoupd.get()))
-        ttk.Checkbutton(box, text="每天自動檢查有沒有新版本（有的話通知一次）",
-                        variable=self.var_autoupd).pack(anchor="w", padx=10, pady=3)
-        row = ttk.Frame(box); row.pack(fill="x", padx=10, pady=3)
-        self.btn_check_upd = ttk.Button(row, text="檢查更新", command=self.check_update)
-        self.btn_check_upd.pack(side="left")
-        self.btn_install = ttk.Button(row, text="下載並安裝", command=self.install_update)
-        self.btn_release = ttk.Button(row, text="看更新內容", command=self._open_release)
-        self.update_var = tk.StringVar(value="")
-        ttk.Label(box, textvariable=self.update_var, wraplength=WRAP, justify="left").pack(anchor="w", padx=10, pady=(0, 8))
+    def _on_notify(self, on: bool) -> None:
+        self._save(notify=on)
+        self.var_forecast.widget.set_enabled(on)
+
+    # ── 一般 ───────────────────────────────────────────────
+    def _tab_general(self, f: tk.Frame) -> None:
+        px, look = self.px, self.look
+        row = self._row(self._section(f, "讀取頻率"))
+        tk.Label(row, text="每隔幾分鐘讀一次用量", font=look.text, bg=BG, fg=FG).pack(side="left")
+        wg.Segmented(row, look, [(str(m), m) for m in cfg.INTERVAL_CHOICES], self.s["interval_minutes"],
+                     lambda m: self._save(interval_minutes=m)).pack(side="right", padx=px(4))
+        self._btn(self._row(f), "立即更新全部", lambda: cfg.request("refresh"))
+
+        box = self._section(f, "啟動")
+        self.var_autostart = self._switch(box, "開機自動啟動", winutil.autostart_enabled("all"), self._on_autostart)
+        self.var_autostart.widget.set_enabled(winutil.is_windows())
+        row = self._row(box)
+        self._btn(row, "建立桌面捷徑", self._make_shortcut)
+        self._btn(row, "開啟記錄資料夾", self._open_logs)
+
+        box = self._section(f, f"版本　目前 v{__version__}")
+        self.var_autoupd = self._switch(box, "每天自動檢查有沒有新版本（有的話通知一次）",
+                                        self.s["auto_update_check"], lambda v: self._save(auto_update_check=v))
+        row = self._row(box)
+        self.btn_check_upd = self._btn(row, "檢查更新", self.check_update)
+        self.btn_install = th.button(row, look, "下載並安裝", self.install_update, bg=FG, fg=BG)
+        self.btn_release = th.button(row, look, "看更新內容", self._open_release)
+        self.update_var = wg.StatusBox(box, look, "", px(INNER - 40))
         self._release = None
         newer = updater.available_version()
         if newer:
-            self.update_var.set(f"★ 有新版本 v{newer}，按「檢查更新」取得下載資訊。")
-        ttk.Label(f, foreground="#666", text="github.com/mac430/ai-usage-tray").pack(anchor="w", **PAD)
+            self._set_update(f"★ 有新版本 v{newer}，按「檢查更新」取得下載資訊。")
+        self._para(f, "github.com/mac430/ai-usage-tray", FAINT, look.small, 14)
+
+    def _set_update(self, text: str) -> None:
+        self.update_var.set(text)
+        self.update_var.pack(fill="x", pady=self.px(6))
 
     # ── 存設定 ─────────────────────────────────────────────
+    def _notice(self, text: str) -> None:
+        wg.notice(self, self.look, WINDOW_TITLE, text)
+
     def _save(self, **changes) -> None:
         if self._loading:
             return
         try:
             self.s = cfg.update(**changes)
         except OSError as e:
-            messagebox.showerror(WINDOW_TITLE, f"設定沒有存成功（{type(e).__name__}），請再試一次。")
+            self._notice(f"設定沒有存成功（{type(e).__name__}），請再試一次。")
 
     def _on_toggle_icon(self, key: str) -> None:
         if self._loading:
@@ -310,24 +448,24 @@ class SettingsWindow(tk.Tk):
     def _save_thresholds(self) -> None:
         try:
             warn, crit = int(self.var_warn.get()), int(self.var_crit.get())
-        except (tk.TclError, ValueError):
+        except ValueError:
             warn, crit = self.s["alert_warn"], self.s["alert_crit"]
         self._save(alert_warn=warn, alert_crit=crit)
-        self.var_warn.set(self.s["alert_warn"])     # 顯示修正後的值（例如第二門檻不能高於第一）
-        self.var_crit.set(self.s["alert_crit"])
+        self.var_warn.set(str(self.s["alert_warn"]))     # 顯示修正後的值（例如第二門檻不能高於第一）
+        self.var_crit.set(str(self.s["alert_crit"]))
 
-    def _on_autostart(self) -> None:
+    def _on_autostart(self, on: bool) -> None:
         try:
-            winutil.set_autostart("all", self.var_autostart.get())
+            winutil.set_autostart("all", on)
         except OSError as e:
-            messagebox.showerror(WINDOW_TITLE, f"開機啟動沒有設定成功（{type(e).__name__}）。")
+            self._notice(f"開機啟動沒有設定成功（{type(e).__name__}）。")
 
     def _make_shortcut(self) -> None:
         if winutil.is_windows():
             if winutil.create_desktop_shortcut():
-                messagebox.showinfo(WINDOW_TITLE, "已在桌面建立「AI 用量」捷徑（點了會打開這個設定頁）。")
+                self._notice("已在桌面建立「AI 用量」捷徑（點了會打開這個設定頁）。")
             else:
-                messagebox.showerror(WINDOW_TITLE, "捷徑沒有建立成功。")
+                self._notice("捷徑沒有建立成功。")
 
     def _open_logs(self) -> None:
         BASE_DIR.mkdir(parents=True, exist_ok=True)
@@ -336,24 +474,24 @@ class SettingsWindow(tk.Tk):
 
     # ── 更新 ───────────────────────────────────────────────
     def check_update(self) -> None:
-        self.btn_check_upd.state(["disabled"])
-        self.update_var.set("● 檢查中…")
+        self.btn_check_upd["state"] = "disabled"
+        self._set_update("● 檢查中…")
 
         def done(res) -> None:
             def ui():
-                self.btn_check_upd.state(["!disabled"])
+                self.btn_check_upd["state"] = "normal"
                 if isinstance(res, Exception):
-                    self.update_var.set(f"✖ 檢查失敗（{type(res).__name__}），可能沒有網路，稍後再試。")
+                    self._set_update(f"✖ 檢查失敗（{type(res).__name__}），可能沒有網路，稍後再試。")
                     return
                 self._release = res
                 if updater.is_newer(res.version):
                     how = "按「下載並安裝」自動更新。" if updater.can_self_update() else "請到 GitHub 下載。"
-                    self.update_var.set(f"★ 有新版本 v{res.version}（目前 v{__version__}）。{how}")
+                    self._set_update(f"★ 有新版本 v{res.version}（目前 v{__version__}）。{how}")
                     if updater.can_self_update():
-                        self.btn_install.pack(side="left", padx=8)
+                        self.btn_install.pack(side="left", padx=(0, self.px(8)))
                     self.btn_release.pack(side="left")
                 else:
-                    self.update_var.set(f"✔ 已經是最新版（v{__version__}）。")
+                    self._set_update(f"✔ 已經是最新版（v{__version__}）。")
             self._ui(ui)
 
         sc.run_in_thread(updater.check_now, done)
@@ -362,22 +500,22 @@ class SettingsWindow(tk.Tk):
         rel = self._release
         if rel is None or not updater.is_newer(rel.version):
             return
-        if not messagebox.askyesno(WINDOW_TITLE, f"要更新到 v{rel.version} 嗎？\n"
-                                   "圖示會暫時消失，幾秒後自動重新開啟；設定和登入資料都會保留。"):
+        if not wg.confirm(self, self.look, WINDOW_TITLE, f"要更新到 v{rel.version} 嗎？\n"
+                          "圖示會暫時消失，幾秒後自動重新開啟；設定和登入資料都會保留。", "更新"):
             return
-        self.btn_install.state(["disabled"])
-        self.btn_check_upd.state(["disabled"])
+        self.btn_install["state"] = "disabled"
+        self.btn_check_upd["state"] = "disabled"
 
         def work():
-            updater.prepare_and_install(rel, lambda m: self._ui(lambda: self.update_var.set("● " + m)))
+            updater.prepare_and_install(rel, lambda m: self._ui(lambda: self._set_update("● " + m)))
             return True
 
         def done(res) -> None:
             def ui():
                 if isinstance(res, Exception):
-                    self.update_var.set(f"✖ 更新失敗：{res}")
-                    self.btn_install.state(["!disabled"])
-                    self.btn_check_upd.state(["!disabled"])
+                    self._set_update(f"✖ 更新失敗：{res}")
+                    self.btn_install["state"] = "normal"
+                    self.btn_check_upd["state"] = "normal"
                     return
                 cfg.request("quit")             # 請所有圖示結束，外部小程式換好檔後會重新啟動
                 self.after(800, self.destroy)
@@ -401,7 +539,7 @@ class SettingsWindow(tk.Tk):
     def _ui(self, fn) -> None:
         self._q.put(fn)
 
-    def _copy(self, text: str, var: "tk.StringVar | None" = None) -> None:
+    def _copy(self, text: str, var: "wg.StatusBox | None" = None) -> None:
         self.clipboard_clear()
         self.clipboard_append(text)
         (var or self.codex_var).set(f"● 已複製：{text}")
@@ -411,49 +549,73 @@ class SettingsWindow(tk.Tk):
         return self.s["gemini_accounts"]
 
     def _refresh_gemini_accounts(self, select_id: str | None = None) -> None:
-        accs = self._accounts()
-        self.cb_gacc["values"] = [a["name"] for a in accs]
-        cur = select_id or self._sel_id()
-        idx = next((i for i, a in enumerate(accs) if a["id"] == cur), 0)
-        self.cb_gacc.current(idx)
+        """重畫帳號清單，一個帳號一行。"""
+        px, look = self.px, self.look
+        if select_id:
+            self._gemini_sel = select_id
+        for w in self.acc_box.winfo_children():
+            w.destroy()
+        self._acc_rows: dict[str, tuple[tk.Frame, tk.Label, tk.Label]] = {}
+        for a in self._accounts():
+            row = tk.Frame(self.acc_box, bg=BG, cursor="hand2", takefocus=True, highlightthickness=1,
+                           highlightbackground=BG, highlightcolor=EDGE)
+            row.pack(fill="x")
+            dot = tk.Label(row, text="●", font=look.small, bg=BG, fg=EDGE)
+            dot.pack(side="left", padx=(px(8), px(6)))
+            name = tk.Label(row, text=a["name"], font=look.text, bg=BG, fg=FG, anchor="w")
+            name.pack(side="left", fill="x", expand=True, pady=px(2))
+            for w in (row, dot, name):
+                w.bind("<Button-1>", lambda _e, i=a["id"]: self._pick_account(i))
+            for key in ("<space>", "<Return>"):
+                row.bind(key, lambda _e, i=a["id"]: self._pick_account(i))
+            self._acc_rows[a["id"]] = (row, dot, name)
+        self._show_gemini_status()
+
+    def _pick_account(self, aid: str) -> None:
+        self._gemini_sel = aid
         self._show_gemini_status()
 
     def _sel(self) -> dict:
         accs = self._accounts()
-        i = self.cb_gacc.current() if hasattr(self, "cb_gacc") else 0
-        return accs[i] if 0 <= i < len(accs) else accs[0]
+        return acc.find(accs, self._gemini_sel) or accs[0]
 
     def _sel_id(self) -> str:
-        return self._sel()["id"] if hasattr(self, "cb_gacc") and self.cb_gacc.current() >= 0 else acc.DEFAULT_ID
+        return self._sel()["id"]
+
+    def _gemini_text(self, aid: str) -> str:
+        if aid in self._gemini_status:
+            return self._gemini_status[aid]
+        if acc.profile_dir(aid).is_dir():
+            return "● 已有登入資料，按「檢查登入」確認目前狀態。"
+        return "● 尚未登入：按「開啟登入視窗」開始。"
 
     def _show_gemini_status(self) -> None:
-        a = self._sel()
-        self.btn_gremove.state(["disabled"] if a["id"] == acc.DEFAULT_ID else ["!disabled"])
-        if a["id"] in self._gemini_status:
-            self.gemini_var.set(self._gemini_status[a["id"]])
-        elif acc.profile_dir(a["id"]).is_dir():
-            self.gemini_var.set("● 已有登入資料，按「檢查登入」確認目前狀態。")
-        else:
-            self.gemini_var.set("● 尚未登入：按「開啟登入視窗」開始。")
+        sel = self._sel_id()
+        for aid, (row, dot, name) in self._acc_rows.items():
+            bg = th.RAISED if aid == sel else BG
+            for w in (row, dot, name):
+                w.configure(bg=bg)
+            dot.configure(fg=wg.StatusBox.COLORS.get(self._gemini_text(aid)[0], th.DIM if acc.profile_dir(aid).is_dir() else EDGE))
+        self.btn_gremove.configure(state="disabled" if sel == acc.DEFAULT_ID else "normal")
+        self.gemini_var.set(self._gemini_text(sel))
 
     def _set_gstatus(self, aid: str, text: str) -> None:
         self._gemini_status[aid] = text
-        if self._sel_id() == aid:
-            self.gemini_var.set(text)
+        self._show_gemini_status()
 
     def _name_taken(self, name: str, own_id: str = "") -> bool:
         name = name.strip()[:acc.MAX_NAME]
         taken = any(a["name"] == name and a["id"] != own_id for a in self._accounts())
         if taken:
-            messagebox.showinfo(WINDOW_TITLE, f"已經有叫「{name}」的帳號，請換一個名稱。")
+            self._notice(f"已經有叫「{name}」的帳號，請換一個名稱。")
         return taken
 
     def gemini_add(self) -> None:
         accs = self._accounts()
         if len(accs) >= acc.MAX_ACCOUNTS:
-            messagebox.showinfo(WINDOW_TITLE, f"最多 {acc.MAX_ACCOUNTS} 個帳號。")
+            self._notice(f"最多 {acc.MAX_ACCOUNTS} 個帳號。")
             return
-        name = simpledialog.askstring(WINDOW_TITLE, "新帳號的名稱（例如：工作、副帳號）：", parent=self)
+        name = wg.ask_text(self, self.look, WINDOW_TITLE, "新帳號的名稱（例如：工作、副帳號）：")
         if not name or not name.strip():
             return
         if self._name_taken(name):
@@ -466,7 +628,7 @@ class SettingsWindow(tk.Tk):
 
     def gemini_rename(self) -> None:
         a = self._sel()
-        name = simpledialog.askstring(WINDOW_TITLE, "新的名稱：", initialvalue=a["name"], parent=self)
+        name = wg.ask_text(self, self.look, WINDOW_TITLE, "新的名稱：", a["name"])
         if not name or not name.strip() or self._name_taken(name, a["id"]):
             return
         accs = [dict(x, name=name.strip()[:acc.MAX_NAME]) if x["id"] == a["id"] else x for x in self._accounts()]
@@ -477,7 +639,8 @@ class SettingsWindow(tk.Tk):
         a = self._sel()
         if a["id"] == acc.DEFAULT_ID or self._login_open(a["id"]):
             return
-        if not messagebox.askyesno(WINDOW_TITLE, f"要移除「{a['name']}」嗎？\n會刪除這個帳號的專用 Chrome 設定檔（登入資料）。"):
+        if not wg.confirm(self, self.look, WINDOW_TITLE, f"要移除「{a['name']}」嗎？\n"
+                          "會刪除這個帳號的專用 Chrome 設定檔（登入資料）和用量紀錄。", "移除", danger=True):
             return
         self._save(gemini_accounts=[x for x in self._accounts() if x["id"] != a["id"]])
         self._refresh_gemini_accounts(acc.DEFAULT_ID)
@@ -492,6 +655,7 @@ class SettingsWindow(tk.Tk):
             try:
                 delete_profile(acc.profile_dir(aid))
                 status_store.remove(key)
+                history.remove(key)
                 winutil.remove_icon_exe(key)
             finally:
                 sc.set_pause(key, False)
@@ -528,7 +692,7 @@ class SettingsWindow(tk.Tk):
         if not profile.is_dir():
             self._set_gstatus(aid, "● 尚未登入：按「開啟登入視窗」開始。")
             return
-        self.btn_gcheck.state(["disabled"])
+        self.btn_gcheck["state"] = "disabled"
         self._set_gstatus(aid, "● 檢查中…（約 10~20 秒）")
         sc.set_pause(key, True)              # 檢查時托盤先別讀，避免兩個 Chrome 搶同一個設定檔
 
@@ -542,7 +706,7 @@ class SettingsWindow(tk.Tk):
             if ok:
                 cfg.request("refresh", "gemini")      # 讓隱藏中的圖示馬上更新、出現
             self._ui(lambda: (self._set_gstatus(aid, ("✔ " if ok else "✖ ") + text),
-                              self.btn_gcheck.state(["!disabled"])))
+                              self.btn_gcheck.configure(state="normal")))
 
         sc.run_in_thread(work, done)
 
@@ -554,10 +718,11 @@ class SettingsWindow(tk.Tk):
             return
         if self._login_open(aid):
             return
-        if not messagebox.askyesno(WINDOW_TITLE, f"要登出「{a['name']}」嗎？\n會刪除這個帳號的專用 Chrome 設定檔（不影響你平常用的 Chrome）。"):
+        if not wg.confirm(self, self.look, WINDOW_TITLE, f"要登出「{a['name']}」嗎？\n"
+                          "會刪除這個帳號的專用 Chrome 設定檔（不影響你平常用的 Chrome）。", "登出", danger=True):
             return
         sc.set_pause(key, True)
-        self.btn_glogout.state(["disabled"])
+        self.btn_glogout["state"] = "disabled"
         self._set_gstatus(aid, "● 登出中…")
 
         def work():
@@ -569,7 +734,7 @@ class SettingsWindow(tk.Tk):
             cfg.request("refresh", "gemini")
             text = ("✔ 已登出。這個帳號的圖示會自動隱藏。" if res is True else
                     "✖ 有檔案正在使用中，沒刪乾淨。請關閉相關的 Chrome 視窗後再按一次「登出」。")
-            self._ui(lambda: (self._set_gstatus(aid, text), self.btn_glogout.state(["!disabled"])))
+            self._ui(lambda: (self._set_gstatus(aid, text), self.btn_glogout.configure(state="normal")))
 
         sc.run_in_thread(work, done)
 
@@ -582,7 +747,7 @@ class SettingsWindow(tk.Tk):
         from .providers.antigravity import fetch
         self._check(self.agy_var, fetch, "antigravity")
 
-    def _check(self, var: tk.StringVar, work, provider: str) -> None:
+    def _check(self, var: wg.StatusBox, work, provider: str) -> None:
         var.set("● 檢查中…")
 
         def done(res) -> None:
@@ -595,7 +760,7 @@ class SettingsWindow(tk.Tk):
 
     def check_claude(self) -> None:
         self.claude_var.set("● 檢查中…")
-        self.btn_ccheck.state(["disabled"])
+        self.btn_ccheck["state"] = "disabled"
 
         def work():
             from .providers.claude import fetch
@@ -612,13 +777,11 @@ class SettingsWindow(tk.Tk):
 
             def ui():
                 self.claude_var.set(("✔ " if ok else "✖ ") + text)
-                self.btn_ccheck.state(["!disabled"])
+                self.btn_ccheck["state"] = "normal"
                 if old:
-                    self.old_tool_var.set("⚠ 舊的 Usage Monitor for Claude 還在執行。兩個程式一起查用量，容易被暫時限制，"
-                                          "請關掉它，並取消它的開機自動啟動。")
-                    self.old_tool_label.pack(anchor="w", padx=10, pady=(0, 8))
+                    self.old_tool.pack(fill="x", pady=(0, self.px(8)), before=self.var_crefresh.widget)
                 else:
-                    self.old_tool_label.pack_forget()
+                    self.old_tool.pack_forget()
             self._ui(ui)
 
         sc.run_in_thread(work, done)

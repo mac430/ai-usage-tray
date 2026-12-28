@@ -26,6 +26,7 @@ DEFAULTS: dict = {
     "show_used": True,        # True＝圖示顯示已使用 %，False＝剩餘 %
     "icon_style": "bars",
     "notify": True,
+    "notify_forecast": True,   # 照目前速度會提早用完時通知（notify 關掉時也不通知）
     "alert_warn": 20,         # 剩餘 ≤ 這個 % 時通知
     "alert_crit": 5,          # 剩餘 ≤ 這個 % 時再通知一次
     "interval_minutes": 10,
@@ -54,7 +55,8 @@ def _clamp_int(v, lo: int, hi: int, default: int) -> int:
 def normalize(raw: dict) -> dict:
     """補上預設值並修正不合法的值（手動改壞檔案也不會讓程式掛掉）。"""
     s = dict(DEFAULTS)
-    for k in ("show_claude", "claude_auto_refresh", "show_gemini", "show_codex", "show_antigravity", "show_used", "notify", "auto_update_check"):
+    for k in ("show_claude", "claude_auto_refresh", "show_gemini", "show_codex", "show_antigravity", "show_used", "notify",
+              "notify_forecast", "auto_update_check"):
         if isinstance(raw.get(k), bool):
             s[k] = raw[k]
     s["alert_warn"] = _clamp_int(raw.get("alert_warn"), 1, 99, DEFAULTS["alert_warn"])
