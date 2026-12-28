@@ -7,7 +7,7 @@ Set-Location (Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Pat
 
 & $Python -m PyInstaller --noconfirm --clean --noconsole --name AIUsageTray `
     --collect-submodules aiusage --hidden-import pystray._win32 `
-    --exclude-module numpy --exclude-module PIL.ImageQt --exclude-module PIL.ImageTk `
+    --icon tools\icon.ico --exclude-module numpy --exclude-module PIL.ImageQt --exclude-module PIL.ImageTk `
     run_tray.py
 if ($LASTEXITCODE -ne 0) { throw "打包失敗" }
 

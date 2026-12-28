@@ -54,6 +54,13 @@ def button(parent: tk.Misc, look: Look, text: str, cmd, *, bg: str = RAISED, fg:
     return b
 
 
+def set_icon(root: tk.Tk) -> None:
+    from .tray.render import app_icon
+    from .widgets import photo
+    root._icons = [photo(root, app_icon(s)) for s in (32, 16)]       # type: ignore[attr-defined]  # 不留參考會被回收
+    root.iconphoto(True, *root._icons)                                # type: ignore[attr-defined]
+
+
 def hwnd(win: tk.Misc) -> int:
     import ctypes
     return ctypes.windll.user32.GetAncestor(win.winfo_id(), 2)       # GA_ROOT

@@ -107,6 +107,8 @@ def test_settings_every_page_and_control(win, env):
     assert cfg.load()["gemini_display"] == "combined"
     win.var_autoupd.widget.pressed()
     win.var_crefresh.widget.pressed()
+    win._open_overview()
+    assert "overview" in env
     s = cfg.load()
     assert not s["auto_update_check"] and not s["claude_auto_refresh"]
 
@@ -197,6 +199,13 @@ def test_overview(env, data):
         for x0, y0, x1, y1, *_ in list(w._tips):
             w._show_tip((x0 + x1) // 2, (y0 + y1) // 2)
             assert w.canvas.find_withtag("tip")
+        if data:
+            x0, y0, x1, y1, *_ = w._tips[1]
+            w._hover((x0 + x1) // 2, (y0 + y1) // 2)
+            w.render()                                     # 定時重畫：說明要留著
+            assert w._tip_at == 1 and w.canvas.find_withtag("tip")
+            w._hover(-1, -1)
+            assert not w.canvas.find_withtag("tip")
         w.toggle_view()
         pump(w, 400)
         assert w.view == "history" and w.btn_view["text"] == "返回" and len(w._tips) == 90

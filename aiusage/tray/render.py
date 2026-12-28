@@ -130,6 +130,15 @@ def _double(c: _Canvas, vals: list, brand: str, alert: str) -> None:
         c.text(str(v), 9, y, 53, h, ALERT.get(lv, normal))
 
 
+def app_icon(size: int) -> Image.Image:
+    """程式自己的圖示：深色底上四根各家代表色的刻度（設定頁左上角同一個圖案）。"""
+    c = _Canvas()
+    c.box(0, 0, 64, 64, 14, "#12161b")
+    for i, (h, color) in enumerate(zip((20, 33, 26, 40), BRAND.values())):
+        c.box(10 + i * 12, 52 - h, 18 + i * 12, 52, 2, color)
+    return c.img.resize((size, size), Image.LANCZOS)
+
+
 _DRAW = {"bars": _bars, "number": _number, "plate": _plate, "ring": _ring, "battery": _battery, "double": _double}
 
 

@@ -38,6 +38,7 @@ class SettingsWindow(tk.Tk):
         self.configure(bg=BG)
         self.resizable(False, False)
         self.look = th.Look(self)
+        th.set_icon(self)
         self.px = self.look.px
         self.first_run = first_run
         self._q: "queue.Queue[tuple]" = queue.Queue()
@@ -385,7 +386,9 @@ class SettingsWindow(tk.Tk):
         tk.Label(row, text="每隔幾分鐘讀一次用量", font=look.text, bg=BG, fg=FG).pack(side="left")
         wg.Segmented(row, look, [(str(m), m) for m in cfg.INTERVAL_CHOICES], self.s["interval_minutes"],
                      lambda m: self._save(interval_minutes=m)).pack(side="right", padx=px(4))
-        self._btn(self._row(f), "立即更新全部", lambda: cfg.request("refresh"))
+        row = self._row(f)
+        self._btn(row, "立即更新全部", lambda: cfg.request("refresh"))
+        self._btn(row, "打開總覽", self._open_overview)
 
         box = self._section(f, "啟動")
         self.var_autostart = self._switch(box, "開機自動啟動", winutil.autostart_enabled("all"), self._on_autostart)
@@ -459,6 +462,11 @@ class SettingsWindow(tk.Tk):
             winutil.set_autostart("all", on)
         except OSError as e:
             self._notice(f"開機啟動沒有設定成功（{type(e).__name__}）。")
+
+    def _open_overview(self) -> None:
+        from .launcher import spawn
+        winutil.allow_foreground()
+        spawn("overview")
 
     def _make_shortcut(self) -> None:
         if winutil.is_windows():

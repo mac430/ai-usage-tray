@@ -40,6 +40,7 @@ class OverviewWindow(tk.Tk):
         self.configure(bg=BG)
         self.resizable(False, False)
         self.look = look = th.Look(self)
+        th.set_icon(self)
         self.px = look.px
         self.m_text = tkfont.Font(self, font=look.text)            # 量文字寬度用
         self.m_small = tkfont.Font(self, font=look.small)
@@ -53,6 +54,7 @@ class OverviewWindow(tk.Tk):
         self._scrollable = False
         self._tips: list[tuple[int, int, int, int, str, str]] = []   # 每一塊的 (左, 上, 右, 下, 說明, 代表色)
         self._tip_at = -1
+        self._mouse = (-1, -1)
         self._grow = 0.0                                 # 刻度長到幾成（打開時的動畫）
         self._grow_job = None
         self._refresh_at = 0.0
@@ -71,8 +73,8 @@ class OverviewWindow(tk.Tk):
         tk.Frame(self, bg=LINE, height=1).pack(side="bottom", fill="x")
         self.canvas = tk.Canvas(self, bg=BG, highlightthickness=0, width=self.px(WIDTH))
         self.canvas.pack(side="top", fill="both", expand=True)
-        self.canvas.bind("<Motion>", lambda e: self._show_tip(e.x, e.y))
-        self.canvas.bind("<Leave>", lambda _e: self._show_tip(-1, -1))
+        self.canvas.bind("<Motion>", lambda e: self._hover(e.x, e.y))
+        self.canvas.bind("<Leave>", lambda _e: self._hover(-1, -1))
         self.bind_all("<MouseWheel>", lambda e: self._scroll(-1 if e.delta > 0 else 1))
         self.bind("<Escape>", lambda _e: self.toggle_view() if self.view == "history" else self.destroy())
         self.render()
@@ -101,6 +103,12 @@ class OverviewWindow(tk.Tk):
         self._tips, self._tip_at = [], -1
         y = self._draw_history() if self.view == "history" else self._draw_now()
         self._fit(y, top)
+        if self._grow >= 1:
+            self._show_tip(*self._mouse)                     # 重畫後，滑鼠停著的那一行說明要留著
+
+    def _hover(self, x: int, y: int) -> None:
+        self._mouse = (x, y)
+        self._show_tip(x, y)
 
     def _header(self, y: int, title: str, brand: str, stale: bool = False) -> tuple[int, int]:
         """分隔線＋代表色短標＋標題，回傳（標題右緣, 標題下緣）。"""
@@ -214,7 +222,8 @@ class OverviewWindow(tk.Tk):
                                history.day_tip(d, v, b.unit), brand))
         y = base + self.px(4)
         self._text(x0, y, f"{b.days[0][0]:%m/%d}", self.look.num_small, FAINT)
-        mid = "單日最高 " + history.fmt_pct(peak) if peak else "從第二次讀到用量開始累積"
+        old = any(v is not None for _d, v in b.days[:-1])
+        mid = "單日最高 " + history.fmt_pct(peak) if peak else "最近沒有用量" if old else "從今天開始記錄"
         self._text((x0 + x1) // 2, y, mid, self.look.small, DIM, "n")
         return self._text(x1, y, "今天", self.look.small, DIM, "ne")
 
@@ -256,10 +265,7 @@ class OverviewWindow(tk.Tk):
         if step > GROW_STEPS:
             return
         self._grow = step / GROW_STEPS
-        if self._tip_at < 0:                                 # 滑鼠已經停在某一行：不要把說明擦掉
-            self.render()
-        elif step == GROW_STEPS:
-            self.render()
+        self.render()
         self._grow_job = self.after(24, self._animate)
 
     def _fit(self, height: int, top: float) -> None:
